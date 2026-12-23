@@ -4,7 +4,7 @@
 
 // Tip link. While this is empty the "Tip jar" link and the coffee card stay hidden.
 // Set it to a full https:// address (for example your Buy Me a Coffee page) to show both.
-const COFFEE_URL = "";
+const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
 
 (function () {
   'use strict';
