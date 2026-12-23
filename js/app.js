@@ -293,7 +293,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   // On the standalone website (js/byok.js sets CorkStandalone) scanning runs on the visitor's own API key.
   const STANDALONE = !!window.CorkStandalone;
   const UNAVAILABLE_TEXT = STANDALONE
-    ? 'Add your own Anthropic API key below to scan a wine list. Your saved picks work without one.'
+    ? 'To scan a wine list, open Corkboard in Claude (no key needed) or add your own Anthropic API key below.'
     : 'Corkboard needs Claude to read a wine list, and Claude is not available in this view. '
       + 'Open Corkboard in the Claude app or on claude.ai to scan a list. Your saved picks still work here.';
   const NO_IMAGES_TEXT = STANDALONE ? UNAVAILABLE_TEXT

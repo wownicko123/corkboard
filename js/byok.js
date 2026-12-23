@@ -217,7 +217,13 @@
     modelSelect.addEventListener('change', function () { if (getKey()) { write(MODEL_NAME, modelSelect.value); render(); } });
   }
   if (changeBtn) {
-    changeBtn.addEventListener('click', function () { showError(''); card.hidden = false; input.focus(); });
+    changeBtn.addEventListener('click', function () {
+      showError('');
+      card.hidden = false;
+      var alt = document.getElementById('keyAlt');
+      if (alt) alt.open = true;
+      input.focus();
+    });
   }
   if (removeBtn) {
     removeBtn.addEventListener('click', function () { remove(KEY_NAME); window.location.reload(); });

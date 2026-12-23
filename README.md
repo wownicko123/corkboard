@@ -8,16 +8,17 @@ It is a static site: plain HTML, CSS and JavaScript, with no server and no build
 
 ## How the AI works here (and what it costs the site owner: nothing)
 
-There is no API key in this repository and no backend. To scan a list, each visitor enters their
-**own** Anthropic API key on the page. The key is stored only in that visitor's browser
-(`localStorage`) and is sent only to `https://api.anthropic.com`; the page's Content-Security-Policy
-blocks requests to anywhere else. Every scan is billed to the visitor's own Anthropic account. The
-site owner's accounts are never involved.
+There is no API key in this repository and no backend. A visitor can scan a list in two ways:
 
-Visitors can choose between Claude Haiku 5.5 (faster, lower cost; the default) and Claude Sonnet 5.5.
-The model ids live at the top of `js/byok.js`.
+1. **With their Claude account.** The "Open in Claude" button opens Corkboard as a page hosted by
+   Claude. The visitor signs in, allows it once, and scans run on their own Claude account.
+2. **With their own Anthropic API key**, entered on this site. The key is stored only in that
+   visitor's browser (`localStorage`) and is sent only to `https://api.anthropic.com`; the page's
+   Content-Security-Policy blocks requests to anywhere else. They can choose Claude Haiku 5.5
+   (faster, lower cost; the default) or Claude Sonnet 5.5. The model ids are at the top of `js/byok.js`.
 
-Saved picks stay in the visitor's browser on their device.
+Either way the scan is paid for by the visitor's own account. The site owner's accounts are never
+involved. Saved picks stay in the visitor's browser on their device, separately on each of the two.
 
 ## Files
 

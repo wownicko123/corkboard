@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Corkboard wine pairing</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src https://api.anthropic.com; base-uri 'none'; form-action 'none'">
-<meta name="description" content="Photograph a restaurant wine list, say what you are eating, and get three wine picks. Runs in your browser on your own Anthropic API key.">
+<meta name="description" content="Photograph a restaurant wine list, say what you are eating, and get three wine picks. Scan with your Claude account, or with your own Anthropic API key.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2315241E'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='%23C9A06C' stroke-width='3.5' stroke-dasharray='40 11' stroke-linecap='round' transform='rotate(-60 16 16)'/%3E%3C/svg%3E">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F3F5EF" media="(prefers-color-scheme: light)">
@@ -40,20 +40,26 @@
 
   <!-- Standalone website only: the visitor's own Anthropic API key (js/byok.js shows and hides this) -->
   <section class="card key-card" id="keyCard" aria-labelledby="keyTitle" hidden>
-    <h2 id="keyTitle">Use your own Anthropic key</h2>
-    <p class="sub">This site has no server. Scans run on your own Anthropic API key, which is kept in this browser and sent only to Anthropic.</p>
-    <form id="keyForm" autocomplete="off" novalidate>
-      <label class="field-label" for="keyInput">Anthropic API key</label>
-      <input id="keyInput" name="corkboard-key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="sk-ant-...">
-      <p class="key-error" id="keyError" role="alert" hidden></p>
-      <label class="field-label" for="modelSelect">Model</label>
-      <select id="modelSelect">
-        <option value="fast">Faster, lower cost (Claude Haiku 5.5)</option>
-        <option value="capable">More capable (Claude Sonnet 5.5)</option>
-      </select>
-      <button type="submit" class="btn-primary" id="keySave">Save key</button>
-    </form>
-    <p class="key-help">Create a key at <a href="https://console.anthropic.com/" target="_blank" rel="noopener">console.anthropic.com</a> and set a spend limit there. Each scan is billed to your own Anthropic account.</p>
+    <h2 id="keyTitle">Scan with your Claude account</h2>
+    <p class="sub">Open Corkboard inside Claude, sign in, and allow it once. Scans then run on your own Claude account, with no key to set up.</p>
+    <a class="btn-primary open-claude" id="openClaude" href="https://claude.ai/artifact/6LdCJ44TH3yVUZEh5suCpa" target="_blank" rel="noopener">Open in Claude, no key needed</a>
+
+    <details class="key-alt" id="keyAlt">
+      <summary>Use an Anthropic API key instead</summary>
+      <p class="sub">This site has no server. Scans run on your own Anthropic API key, which is kept in this browser and sent only to Anthropic.</p>
+      <form id="keyForm" autocomplete="off" novalidate>
+        <label class="field-label" for="keyInput">Anthropic API key</label>
+        <input id="keyInput" name="corkboard-key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="sk-ant-...">
+        <p class="key-error" id="keyError" role="alert" hidden></p>
+        <label class="field-label" for="modelSelect">Model</label>
+        <select id="modelSelect">
+          <option value="fast">Faster, lower cost (Claude Haiku 5.5)</option>
+          <option value="capable">More capable (Claude Sonnet 5.5)</option>
+        </select>
+        <button type="submit" class="btn-ghost" id="keySave">Save key</button>
+      </form>
+      <p class="key-help">Create a key at <a href="https://console.anthropic.com/" target="_blank" rel="noopener">console.anthropic.com</a> and set a spend limit there. Each scan is billed to your own Anthropic account.</p>
+    </details>
   </section>
 
   <nav class="steps" id="stepper" aria-label="Steps">
