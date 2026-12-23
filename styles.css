@@ -1,0 +1,959 @@
+/* Corkboard
+   Direction: the printed wine list, read by candlelight. Bottle-green ink on table linen, one claret
+   accent, cork for the humble pick. Sturdy Clarendon display and a hyperlegible body face because the
+   room is dim and the phone is in one hand.
+   Layout idea: one left-aligned column set like a wine list (hairline rules, dot leaders, prices
+   right-aligned in tabular figures); only the three picks become objects, each a bottle label under a
+   capsule band; the primary action rides the bottom edge inside thumb reach. */
+
+/* ---------- 0. Tokens: light first (lunch terrace) ---------- */
+:root{
+  color-scheme: light;
+
+  /* the six named colours */
+  --cloth:  #F3F5EF;   /* table linen: page ground */
+  --label:  #FFFFFF;   /* label paper: raised surfaces, fields */
+  --ink:    #15241E;   /* bottle-black: text, selected controls */
+  --bottle: #1E5C45;   /* bottle green: Safe Bet, done, confirmed */
+  --claret: #8C1C3E;   /* claret: the one accent. Primary action, Adventurous Pick */
+  --cork:   #C9A06C;   /* cork: Best Value, gentle highlights */
+
+  /* supporting tones derived from the six */
+  --ink-soft:    #4A5A52;   /* secondary text, placeholders (6.6:1 on cloth) */
+  --rule:        #D5DBD1;   /* hairlines */
+  --rule-strong: #76847C;   /* control outlines, dot leaders (3.5:1 on cloth) */
+  --mute:        #DDE0DA;   /* disabled fill */
+  --on-bottle:   #FFFFFF;
+  --on-claret:   #FFFFFF;
+  --on-cork:     #1B1408;
+  --claret-text: #8C1C3E;   /* claret when it is text or a focus ring */
+  --claret-wash: #F6EDF0;
+  --cork-wash:   #F2E8DC;
+  --bottle-wash: #E9EFEC;
+  --shadow:      rgba(21, 36, 30, .2);
+
+  /* type: display used with restraint (headings, wine names, prices), body for everything else */
+  --font-display: "Besley", "Superclarendon", "Clarendon", Georgia, "Noto Serif", "Times New Roman", serif;
+  --font-body: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --t-xs:   .8125rem;   /* 13 tags, counts */
+  --t-sm:   .9375rem;   /* 15 labels, meta, controls */
+  --t-base: 1rem;       /* 16 body, inputs */
+  --t-md:   1.125rem;   /* 18 primary button, prices */
+  --t-lg:   1.3125rem;  /* 21 wine names */
+  --t-xl:   clamp(1.625rem, 1.25rem + 1.9vw, 2rem);   /* 26 to 32 step headings */
+
+  /* space and shape */
+  --s-1: .25rem; --s-2: .5rem; --s-3: .75rem; --s-4: 1rem; --s-5: 1.5rem; --s-6: 2rem;
+  --gutter: clamp(1rem, 5vw, 1.5rem);
+  --r-paper: 3px;        /* printed things: labels, photos */
+  --r-control: .75rem;   /* things you press */
+  --r-pill: 999px;
+  --tap: 2.75rem;        /* 44px minimum target */
+
+  /* two small marks, used as masks so they take their colour from the tokens above */
+  --icon-done: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cmask id='m'%3E%3Crect width='20' height='20' fill='white'/%3E%3Cpath d='M5.800 10.400l3 3 5.400-6' fill='none' stroke='black' stroke-width='2.200' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3Ccircle cx='10' cy='10' r='10' mask='url(%23m)'/%3E%3C/svg%3E");
+  --icon-glass: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.500' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 1.500h8c0 4.200-1.300 6.500-4 6.500S4 5.700 4 1.500zM8 8v6M5 14.250h6'/%3E%3C/svg%3E");
+}
+
+/* ---------- 0b. Dark (dim dining room): tokens only, written twice on purpose ---------- */
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme: dark;
+    --cloth:  #0F1D18;
+    --label:  #172B23;
+    --ink:    #EEE9DB;
+    --bottle: #2E7D5C;
+    --claret: #C43A5A;
+    --cork:   #D4AC78;
+    --ink-soft:    #A9B6AB;
+    --rule:        #2A4036;
+    --rule-strong: #648072;
+    --mute:        #2A352F;
+    --on-bottle:   #FFFFFF;
+    --on-claret:   #FFFFFF;
+    --on-cork:     #1B1408;
+    --claret-text: #F3A5B5;
+    --claret-wash: #332325;
+    --cork-wash:   #2F3427;
+    --bottle-wash: #18382B;
+    --shadow:      rgba(0, 0, 0, .55);
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme: dark;
+  --cloth:  #0F1D18;
+  --label:  #172B23;
+  --ink:    #EEE9DB;
+  --bottle: #2E7D5C;
+  --claret: #C43A5A;
+  --cork:   #D4AC78;
+  --ink-soft:    #A9B6AB;
+  --rule:        #2A4036;
+  --rule-strong: #648072;
+  --mute:        #2A352F;
+  --on-bottle:   #FFFFFF;
+  --on-claret:   #FFFFFF;
+  --on-cork:     #1B1408;
+  --claret-text: #F3A5B5;
+  --claret-wash: #332325;
+  --cork-wash:   #2F3427;
+  --bottle-wash: #18382B;
+  --shadow:      rgba(0, 0, 0, .55);
+}
+
+/* ---------- 1. Base ---------- */
+*, *::before, *::after{ box-sizing: border-box; }
+html{
+  height: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-padding-bottom: 6rem;   /* keeps a focused field clear of the bottom action */
+}
+body{
+  margin: 0;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top, 0px) 0 calc(var(--s-5) + env(safe-area-inset-bottom, 0px));
+  background: var(--cloth);
+  color: var(--ink);
+  font: 400 var(--t-base)/1.5 var(--font-body);
+  overflow-wrap: break-word;
+}
+h2, h3, p, figure{ margin: 0; }
+h2, h3{ font-family: var(--font-display); text-wrap: balance; }
+h2{ font-size: var(--t-xl); font-weight: 600; line-height: 1.12; letter-spacing: -.012em; }
+h3{ font-size: var(--t-lg); font-weight: 600; line-height: 1.2; }
+img, svg{ max-width: 100%; }
+button, input, textarea{ font: inherit; color: inherit; margin: 0; }
+button, label, summary, a{ touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+button{ -webkit-appearance: none; appearance: none; }
+input, textarea{ font-size: max(1rem, 16px); }   /* 16px minimum: iOS zooms below that */
+:focus-visible{ outline: 3px solid var(--claret-text); outline-offset: 2px; }
+
+/* ---------- 2. Page frame ---------- */
+.phone{
+  flex: 1;
+  width: 100%;
+  max-width: 30rem;
+  margin-inline: auto;
+  padding-inline: max(var(--gutter), env(safe-area-inset-left, 0px)) max(var(--gutter), env(safe-area-inset-right, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+/* Interactive background: a warm candle glow follows the finger or pointer, a wider claret halo trails
+   behind it, and a tap makes the glow swell for a moment (app.js sets --gx/--gy and --hx/--hy, then stops
+   when both settle). Strength is kept low enough that text contrast holds; no blur filter, no blend mode.
+   The layer is the size of the screen and clips the discs, so nothing can poke out sideways. */
+.ambient-glow{
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ambient-glow::before,
+.ambient-glow::after{
+  content: "";
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  transition: transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.ambient-glow::before{
+  left: var(--gx, 50%);
+  top: var(--gy, 30%);
+  width: min(130vw, 38rem);
+  background: radial-gradient(circle, color-mix(in srgb, var(--cork) 22%, transparent) 0%, transparent 64%);
+}
+.ambient-glow::after{
+  left: var(--hx, 72%);
+  top: var(--hy, 64%);
+  width: min(170vw, 52rem);
+  background: radial-gradient(circle, color-mix(in srgb, var(--claret) 10%, transparent) 0%, transparent 62%);
+}
+.ambient-glow.is-pulse::before{ transform: translate(-50%, -50%) scale(1.22); }
+.phone{ position: relative; z-index: 1; }
+
+/* ---------- 3. App bar (<claude-header> is unknown locally, so it is laid out here) ---------- */
+claude-header{
+  --claude-color: var(--ink);
+  --claude-background: var(--cloth);
+  --claude-radius: var(--r-pill);
+  --claude-height: 3.5rem;
+  --claude-font-family: var(--font-body);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-3);
+  min-height: var(--claude-height);
+  padding-block: var(--s-1);
+  color: var(--claude-color);
+  background: var(--claude-background);
+  font-family: var(--claude-font-family);
+  border-bottom: 1px solid var(--rule);
+}
+.brand{ display: flex; align-items: center; gap: .375rem; min-width: 0; }
+.brand-ring{ flex: none; width: 1.5rem; height: 1.5rem; color: var(--claret-text); }
+.mark{ font: 700 1.25rem/1.1 var(--font-display); letter-spacing: -.01em; }
+.tagline{ display: none; color: var(--ink-soft); font-size: var(--t-xs); line-height: 1.3; }
+.bar-actions{ display: flex; align-items: center; gap: .375rem; margin-inline-start: auto; }
+.bar-btn{
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  min-height: var(--tap);
+  padding: 0 .6875rem;
+  border: 1.5px solid var(--rule-strong);
+  border-radius: var(--claude-radius, var(--r-pill));
+  background: transparent;
+  color: inherit;
+  font: 600 var(--t-sm)/1 var(--font-body);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bar-count{
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.375rem;
+  height: 1.375rem;
+  padding: 0 .3125rem;
+  border-radius: var(--r-pill);
+  background: var(--claret);
+  color: var(--on-claret);
+  font-size: var(--t-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+@media (min-width: 30rem){
+  .tagline{ display: block; }
+  .brand{ gap: var(--s-2); }
+  .mark{ font-size: 1.375rem; }
+}
+
+/* ---------- 4. Notice banner ---------- */
+.notice{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s-3);
+  padding: var(--s-2) var(--s-4);
+  min-height: var(--tap);
+  border: 1.5px solid var(--bottle);
+  border-radius: var(--r-control);
+  background: var(--bottle-wash);
+  color: var(--ink);
+  font-size: var(--t-sm);
+  line-height: 1.4;
+}
+.notice-warn{ border-color: var(--cork); border-style: dashed; background: var(--cork-wash); }
+
+/* ---------- 5. Step indicator (the steps are buttons) ---------- */
+.steps{ display: flex; align-items: center; gap: clamp(.25rem, 1.5vw, .5rem); }
+.step-dot{
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: none;
+  color: var(--ink-soft);
+  font: 500 var(--t-sm)/1 var(--font-body);
+  cursor: pointer;
+}
+.step-dot .n{
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1.5px solid var(--rule-strong);
+  border-radius: 50%;
+  font-size: var(--t-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.step-dot.active{ color: var(--ink); font-weight: 700; }
+.step-dot.active .n{ background: var(--claret); border-color: var(--claret); color: var(--on-claret); }
+.step-dot.done{ color: var(--ink); }
+.step-dot.done .n{ background: var(--bottle); border-color: var(--bottle); color: var(--on-bottle); font-size: 0; }
+.step-dot.done .n::after{   /* a tick replaces the number, so "done" is not colour alone */
+  content: "";
+  width: .7rem;
+  height: .4rem;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translate(.03rem, -.1rem) rotate(-45deg);
+}
+.step-line{ flex: 1; min-width: .5rem; border-top: 2px dotted var(--rule-strong); }
+.step-dot.done + .step-line{ border-top-style: solid; border-top-color: var(--bottle); }
+
+/* ---------- 6. Step sections: no box, the page is the list ---------- */
+.card{ padding-top: var(--s-2); scroll-margin-top: var(--s-4); }
+.step-body, .results{ display: flex; flex-direction: column; gap: var(--s-4); }
+.step-head{ display: flex; flex-direction: column; gap: var(--s-2); }
+.sub{ color: var(--ink-soft); max-width: 34rem; }
+
+/* ---------- 7. Capture ---------- */
+.capture-row{ display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-3); }
+.capture-zone{
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-4);
+  min-height: clamp(7.5rem, 20vh, 10.5rem);   /* taller targets when the screen has room */
+  padding: var(--s-4);
+  border: 1.5px dashed var(--rule-strong);
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background-color .15s, border-color .15s, transform .1s;
+}
+.capture-zone svg{ flex: none; stroke: currentColor; }
+.capture-zone .cta{ font-weight: 600; line-height: 1.2; }
+/* The camera is the first thing to do, so its tile is the solid one */
+.capture-zone:first-child{ border-style: solid; border-color: var(--ink); background: var(--ink); color: var(--cloth); }
+.capture-zone:active{ transform: scale(.98); }
+/* a photo dragged over the capture area (desktop) */
+.is-dragover{ border-radius: var(--r-control); outline: 3px dashed var(--claret-text); outline-offset: .25rem; }
+/* file inputs sit outside their labels, so focus is passed to the matching tile */
+#captureArea:has(#cameraInput:focus-visible) #cameraZone,
+#captureArea:has(#libraryInput:focus-visible) #libraryZone,
+.step-body:has(#filesInput:focus-visible) #filesZone{ outline: 3px solid var(--claret-text); outline-offset: 2px; }
+
+.photo-strip{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s-2); }
+.photo-thumb{ position: relative; aspect-ratio: 3 / 4; border-radius: var(--r-paper); background: var(--mute); }
+.photo-thumb img{
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border: 1px solid var(--rule-strong);
+  border-radius: inherit;
+}
+.photo-remove{   /* 44px target; the visible disc is the 26px content box */
+  position: absolute;
+  top: -.5rem;
+  right: -.5rem;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: var(--tap);
+  height: var(--tap);
+  padding: .5625rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ink);
+  background-clip: content-box;
+  color: var(--cloth);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+.photo-remove::before{   /* a thin ring keeps the disc readable on a dark photo */
+  content: "";
+  position: absolute;
+  inset: .46875rem;
+  border: 1.5px solid var(--cloth);
+  border-radius: 50%;
+}
+.sample-tag{
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: .1875rem var(--s-1);
+  border-radius: 0 0 var(--r-paper) var(--r-paper);
+  background: var(--ink);
+  color: var(--cloth);
+  font-size: .75rem;
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+}
+.photo-add{
+  display: grid;
+  place-items: center;
+  aspect-ratio: 3 / 4;
+  min-height: var(--tap);
+  padding: var(--s-1);
+  border: 1.5px dashed var(--rule-strong);
+  border-radius: var(--r-paper);
+  background: transparent;
+  color: var(--ink);
+  font: 600 var(--t-xs)/1.2 var(--font-body);
+  text-align: center;
+  cursor: pointer;
+}
+.capture-alt{ display: flex; flex-wrap: wrap; gap: 0 var(--s-5); }
+
+/* single-photo preview from the earlier markup */
+.preview-wrap{ position: relative; }
+.preview-wrap img{
+  display: block;
+  width: 100%;
+  max-height: 14rem;
+  object-fit: cover;
+  object-position: top;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-paper);
+}
+.retake{
+  position: absolute;
+  top: var(--s-2);
+  right: var(--s-2);
+  min-height: var(--tap);
+  padding: 0 var(--s-4);
+  border: 1.5px solid var(--cloth);
+  border-radius: var(--r-pill);
+  background: var(--ink);
+  color: var(--cloth);
+  font: 600 var(--t-sm)/1 var(--font-body);
+  cursor: pointer;
+}
+
+/* ---------- 8. Link buttons (button or label) ---------- */
+.link-btn{
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--s-1);
+  background: none;
+  color: var(--link, var(--claret-text));
+  font: 600 var(--t-sm)/1.2 var(--font-body);
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: .2em;
+  cursor: pointer;
+}
+
+/* ---------- 9. Form ---------- */
+.field{ display: flex; flex-direction: column; gap: var(--s-2); }
+.field-label{ font-size: var(--t-sm); font-weight: 600; line-height: 1.3; }
+textarea{
+  display: block;
+  width: 100%;
+  min-height: 4.75rem;
+  padding: var(--s-3) .875rem;
+  border: 1.5px solid var(--rule-strong);
+  border-radius: var(--r-control);
+  background: var(--label);
+  line-height: 1.4;
+  resize: none;
+  field-sizing: content;   /* grows with the dish where supported */
+  max-height: 12rem;
+}
+textarea::placeholder{ color: var(--ink-soft); opacity: 1; }
+textarea:focus-visible{ border-color: var(--claret-text); outline-offset: 0; }
+
+.chip-row{ display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.chip{
+  min-height: var(--tap);
+  padding: 0 var(--s-4);
+  border: 1.5px solid var(--rule-strong);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink);
+  font: 500 var(--t-sm)/1 var(--font-body);
+  cursor: pointer;
+  transition: background-color .15s, border-color .15s, color .15s;
+}
+.chip.selected{ background: var(--ink); border-color: var(--ink); color: var(--cloth); }
+
+.segmented{
+  display: flex;
+  padding: .1875rem;
+  border: 1.5px solid var(--rule-strong);
+  border-radius: var(--r-control);
+}
+.segmented button{
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--tap);
+  padding: var(--s-2) var(--s-3);
+  border: 0;
+  border-radius: calc(var(--r-control) - .25rem);
+  background: transparent;
+  color: var(--ink);
+  font: 500 var(--t-sm)/1.2 var(--font-body);
+  text-wrap: balance;
+  cursor: pointer;
+  transition: background-color .15s, color .15s;
+}
+.segmented button.selected{ background: var(--ink); color: var(--cloth); }
+.segmented .divider{ flex: none; width: .1875rem; }
+
+/* ---------- 10. Buttons ---------- */
+.btn-primary, .btn-ghost{
+  display: block;
+  width: 100%;
+  padding: var(--s-3) var(--s-5);
+  border-radius: var(--r-control);
+  font-family: var(--font-body);
+  line-height: 1.2;
+  text-wrap: balance;
+  cursor: pointer;
+  transition: background-color .15s, border-color .15s, color .15s, transform .1s;
+}
+.btn-primary{
+  min-height: 3.5rem;
+  border: 0;
+  background: var(--claret);
+  color: var(--on-claret);
+  font-size: var(--t-md);
+  font-weight: 700;
+}
+.btn-ghost{
+  min-height: 3rem;
+  border: 1.5px solid var(--rule-strong);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--t-base);
+  font-weight: 600;
+}
+.btn-primary:active, .btn-ghost:active, .btn-save:active, .icon-btn:active, .chip:active{ transform: scale(.98); }
+.btn-primary:disabled{ background: var(--mute); color: var(--ink-soft); cursor: not-allowed; transform: none; }
+/* In the two form steps the primary action follows the thumb along the bottom edge */
+.step-body > .btn-primary{
+  position: sticky;
+  bottom: calc(var(--s-3) + env(safe-area-inset-bottom, 0px));
+  z-index: 5;
+  box-shadow: 0 0 0 .375rem var(--cloth), 0 -.5rem .75rem .125rem var(--cloth);
+}
+
+.btn-save, .icon-btn, .stop-btn, .coffee-btn{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  min-height: var(--tap);
+  border-radius: var(--r-control);
+  font: 600 var(--t-sm)/1.2 var(--font-body);
+  cursor: pointer;
+  transition: background-color .15s, border-color .15s, color .15s, transform .1s;
+}
+.btn-save{
+  flex: 1 1 auto;
+  padding: var(--s-2) var(--s-4);
+  border: 1.5px solid var(--ink);
+  background: var(--ink);
+  color: var(--cloth);
+}
+.btn-save.saved, .btn-save[aria-pressed="true"]{ border-color: var(--bottle); background: var(--bottle-wash); color: var(--ink); }
+.btn-save.saved::before, .btn-save[aria-pressed="true"]::before{
+  content: "";
+  flex: none;
+  width: .7rem;
+  height: .4rem;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-2px) rotate(-45deg);
+}
+.icon-btn{
+  min-width: var(--tap);
+  padding: var(--s-2) .6875rem;
+  border: 1.5px solid var(--rule-strong);
+  background: transparent;
+  color: var(--ink);
+}
+/* every outlined control shares one disabled look: quiet outline, soft but still readable text */
+:is(.icon-btn, .btn-save, .btn-ghost, .chip, .stop-btn, .bar-btn):disabled{ border-color: var(--rule); background: transparent; color: var(--ink-soft); cursor: not-allowed; transform: none; }
+.link-btn:disabled{ color: var(--ink-soft); text-decoration: none; cursor: default; }
+.stop-btn{
+  padding: var(--s-2) var(--s-5);
+  border: 1.5px solid var(--rule-strong);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink);
+}
+.stop-btn::before{ content: ""; width: .625rem; height: .625rem; border-radius: 2px; background: currentColor; }
+.coffee-btn{
+  padding: var(--s-2) var(--s-4);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--cork);
+  color: var(--on-cork);
+  text-decoration: none;
+}
+@media (hover: hover){
+  .btn-ghost:hover, .icon-btn:not(:disabled):hover, .chip:not(.selected):hover, .bar-btn:hover, .stop-btn:hover{ border-color: var(--ink); }
+  .capture-zone:not(:first-child):hover{ border-color: var(--ink); background: var(--label); }
+}
+
+/* ---------- 11. Read status (list being read in the background) ---------- */
+.read-status{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s-3);
+  min-height: var(--tap);
+  padding: var(--s-1) var(--s-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-control);
+  background: var(--label);
+  font-size: var(--t-sm);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.read-status::before{
+  content: "";
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  font-size: var(--t-xs);
+  font-weight: 700;
+  line-height: 1;
+}
+.read-text{ flex: 1 1 9rem; padding-block: var(--s-2); }
+.read-status.is-busy::before{ border: 2.5px solid var(--rule); border-top-color: var(--claret-text); animation: spin .9s linear infinite; }
+.read-status.is-done{ border-color: var(--bottle); background: var(--bottle-wash); }
+.read-status.is-done::before{
+  background: var(--bottle);
+  -webkit-mask: var(--icon-done) center / contain no-repeat;
+          mask: var(--icon-done) center / contain no-repeat;
+}
+.read-status.is-error{ border-color: var(--claret-text); background: var(--claret-wash); }
+.read-status.is-error::before{ content: "!"; background: var(--claret); color: var(--on-claret); }
+
+/* ---------- 12. Loading: the pour ---------- */
+.loading{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-4);
+  min-height: 19rem;
+  padding-block: var(--s-5);
+  text-align: center;
+}
+.loading p{ font-size: var(--t-md); font-weight: 500; line-height: 1.3; text-wrap: balance; }
+.pour-anim{ width: 4.5rem; height: 6.75rem; }
+.pour-anim svg{ display: block; width: 100%; height: 100%; }
+.pour-anim line, .pour-anim .glass-outline{ stroke: var(--ink); }
+.pour-anim .pour-stream, .pour-anim .wine-fill{ fill: var(--claret); }
+.pour-stream{ animation: streamFlow 2.4s ease-in-out infinite; }
+.wine-fill{ animation: pourFill 2.4s ease-in-out infinite; }
+@keyframes pourFill{
+  0%{ y: 50px; height: 0px; }
+  50%{ y: 29px; height: 21px; }
+  78%{ y: 29px; height: 21px; }
+  100%{ y: 50px; height: 0px; }
+}
+@keyframes streamFlow{
+  0%{ opacity: 1; }
+  48%{ opacity: 1; }
+  54%{ opacity: 0; }
+  94%{ opacity: 0; }
+  100%{ opacity: 1; }
+}
+@keyframes spin{ to{ transform: rotate(360deg); } }
+
+/* ---------- 13. Results: three bottle labels ---------- */
+.results > h2 + .list-meta{ margin-top: calc(var(--s-1) - var(--s-4)); }   /* sits with its heading */
+.list-meta{ color: var(--ink-soft); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+
+.result-card{
+  --pad: var(--s-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-2);
+  padding: 0 var(--pad) var(--pad);
+  overflow: hidden;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-paper);
+  background: var(--label);
+  color: var(--ink);
+}
+.result-card > *{ flex: 0 0 100%; min-width: 0; }
+/* capsule band: the pick's colour runs edge to edge like foil over a cork.
+   The one negative margin in the sheet: it lets the band bleed through the card's padding. */
+.result-card > .badge{ flex-basis: calc(100% + 2 * var(--pad)); margin-inline: calc(-1 * var(--pad)); }
+.badge{ grid-column: full; }
+.badge{
+  display: flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: var(--s-1) var(--s-4);
+  background: var(--ink);
+  color: var(--cloth);
+  font: 700 var(--t-sm)/1.2 var(--font-body);
+  letter-spacing: .01em;
+}
+.badge.safe{ background: var(--bottle); color: var(--on-bottle); }
+.badge.adventurous{ background: var(--claret); color: var(--on-claret); }
+.badge.value{ background: var(--cork); color: var(--on-cork); }
+.result-card > h3{ padding-top: var(--s-2); }
+.result-card > h3:first-child{ padding-top: var(--pad); }
+/* vintage and region on the left, a dot leader, the price on the right: one line of a wine list.
+   When the two cannot share a line the price drops below and its leader runs the full width. */
+.result-card > .wine-meta{ flex: 0 1 auto; }
+.result-card > .wine-meta + .price{ flex: 1 1 auto; }
+.wine-meta{ color: var(--ink-soft); font-size: var(--t-sm); line-height: 1.35; }
+.price{
+  display: grid;
+  grid-template-columns: minmax(1rem, 1fr) auto;
+  column-gap: var(--s-2);
+  align-items: baseline;
+  font: 600 var(--t-md)/1.3 var(--font-display);
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: right;
+}
+.price::before{ content: ""; border-bottom: 2px dotted var(--rule-strong); }
+.glass-price{
+  grid-column: 1 / -1;
+  color: var(--ink-soft);
+  font: 500 var(--t-xs)/1.3 var(--font-body);
+}
+.price.is-missing{ color: var(--ink-soft); font: 400 var(--t-sm)/1.3 var(--font-body); }
+.reason{ line-height: 1.5; }
+.result-card > .reason{ padding-top: var(--s-3); border-top: 1px solid var(--rule); }
+.serve-tip{
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--s-2);
+  background: var(--cork-wash);
+  font-size: var(--t-sm);
+  font-style: italic;
+  line-height: 1.4;
+}
+.serve-tip::before{   /* a small glass marks the sommelier's aside */
+  content: "";
+  flex: none;
+  width: 1rem;
+  height: 1.3125rem;
+  background: currentColor;
+  -webkit-mask: var(--icon-glass) center / 1rem no-repeat;
+          mask: var(--icon-glass) center / 1rem no-repeat;
+}
+.result-actions, .card-foot{ display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.result-card > .result-actions, .result-card > .card-foot{ padding-top: var(--s-2); }
+.result-card > .result-actions > *{ flex: 1 1 auto; }   /* a wrapped button fills its row instead of dangling */
+
+/* ---------- 14. The wines we read ---------- */
+.list-details{ border-block: 1px solid var(--rule); }
+summary{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: 3rem;
+  list-style: none;
+  font-size: var(--t-sm);
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+}
+summary::-webkit-details-marker{ display: none; }
+summary::after{
+  content: "";
+  flex: none;
+  width: .5rem;
+  height: .5rem;
+  margin-inline: var(--s-2);
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform .15s;
+}
+details[open] > summary::after{ transform: translateY(2px) rotate(-135deg); }
+.list-table-wrap{
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: var(--s-3);
+  /* edge shadows that appear only while there is more table to scroll to */
+  background:
+    linear-gradient(to right, var(--cloth) 40%, transparent) left / 1.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--cloth) 40%, transparent) right / 1.5rem 100% no-repeat local,
+    linear-gradient(to right, var(--shadow), transparent) left / .625rem 100% no-repeat scroll,
+    linear-gradient(to left, var(--shadow), transparent) right / .625rem 100% no-repeat scroll;
+}
+.list-table{ width: 100%; border-collapse: collapse; font-size: var(--t-sm); line-height: 1.35; font-variant-numeric: tabular-nums lining-nums; }
+.list-table th, .list-table td{ padding: var(--s-2) .375rem; text-align: left; vertical-align: baseline; }
+.list-table th{ border-bottom: 1.5px solid var(--ink); color: var(--ink-soft); font-size: var(--t-xs); font-weight: 600; white-space: nowrap; }
+.list-table tbody tr{ border-bottom: 1px dotted var(--rule-strong); }
+.list-table tbody tr:last-child{ border-bottom: 0; }
+.list-table :is(th, td):first-child{ min-width: 7.5rem; padding-left: 0; }
+.list-table :is(th, td):nth-child(n+2){ white-space: nowrap; }
+.list-table :is(th, td):nth-child(n+3){ text-align: right; }
+.list-table :is(th, td):last-child{ padding-right: 0; }
+
+/* ---------- 15. Coffee card, error box, empty state ---------- */
+.coffee-card{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  border: 1.5px dashed var(--rule-strong);
+  border-radius: var(--r-control);
+  font-size: var(--t-sm);
+  line-height: 1.45;
+}
+.coffee-card > :first-child{ flex: 1 1 11rem; }
+.error-box{
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  border: 1.5px solid var(--claret-text);
+  border-radius: var(--r-control);
+  background: var(--claret-wash);
+  color: var(--ink);
+  line-height: 1.45;
+}
+.error-box::before{
+  content: "!";
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--claret);
+  color: var(--on-claret);
+  font-size: var(--t-sm);
+  font-weight: 700;
+  line-height: 1;
+}
+.empty-state{
+  padding: var(--s-5) var(--s-4);
+  border: 1.5px dashed var(--rule-strong);
+  border-radius: var(--r-control);
+  color: var(--ink-soft);
+}
+
+/* ---------- 16. My picks: a short list of your own ---------- */
+.history-item{
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--rule);
+}
+.history-item::before{   /* the pin holding each pick to the board */
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -.3125rem;
+  width: .625rem;
+  height: .625rem;
+  border-radius: 50%;
+  background: var(--claret);
+}
+.pick-meta{ color: var(--ink-soft); font-size: var(--t-sm); line-height: 1.4; font-variant-numeric: tabular-nums; }
+.history-item .result-actions{ gap: .375rem; padding-top: var(--s-1); }
+.history-item .icon-btn{ padding-inline: var(--s-2); }   /* four buttons share one row at 320px */
+.history-item .icon-btn[aria-label="Move down"] + .icon-btn{ margin-inline-start: auto; }
+
+/* ---------- 17. Toasts: fixed above the bottom safe area ---------- */
+.toast-region{
+  position: fixed;
+  z-index: 60;
+  left: max(var(--gutter), env(safe-area-inset-left, 0px));
+  right: max(var(--gutter), env(safe-area-inset-right, 0px));
+  bottom: calc(var(--s-3) + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+  pointer-events: none;
+}
+.toast{
+  --link: var(--cloth);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+  width: 100%;
+  max-width: 27rem;
+  min-height: 3rem;
+  padding: var(--s-1) var(--s-4);
+  border-radius: var(--r-control);
+  background: var(--ink);
+  color: var(--cloth);
+  font-size: var(--t-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  box-shadow: 0 .5rem 1.5rem var(--shadow);
+  pointer-events: auto;
+  animation: toast-in .2s ease-out;
+}
+.toast .link-btn{ flex: none; padding-inline: var(--s-2); }
+.toast .link-btn:focus-visible{ outline-color: var(--cloth); }
+@keyframes toast-in{ from{ opacity: 0; transform: translateY(.5rem); } }
+
+/* ---------- 18. Footer ---------- */
+.site-foot{ margin-top: auto; padding-top: var(--s-4); color: var(--ink-soft); font-size: var(--t-sm); }
+.privacy{ border-top: 1px solid var(--rule); }
+.privacy summary{ font-weight: 500; }
+.privacy p{ max-width: 34rem; padding-bottom: var(--s-3); line-height: 1.5; }
+
+/* ---------- 19. Utilities ---------- */
+[hidden]{ display: none !important; }
+.visually-hidden{   /* clip pattern, not display:none: the file inputs must stay focusable and label-activated */
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+}
+
+/* ---------- 20. Motion off ---------- */
+@media (prefers-reduced-motion: reduce){
+  *, *::before, *::after{ animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .wine-fill{ y: 29px; height: 21px; }      /* a poured glass, standing still */
+  .pour-stream{ opacity: 0; }
+}
+
+/* ---------- Own-key card and status (standalone website only; hidden inside Claude) ---------- */
+.key-card form{ display: flex; flex-direction: column; gap: var(--s-3); margin-top: var(--s-4); }
+.key-card .key-help{ margin-top: var(--s-3); }
+.key-card input[type="password"],
+.key-card select{
+  display: block;
+  width: 100%;
+  min-height: var(--tap);
+  padding: var(--s-3) .875rem;
+  border: 1.5px solid var(--rule-strong);
+  border-radius: var(--r-control);
+  background: var(--label);
+  color: var(--ink);
+  font: inherit;
+  font-size: max(1rem, 16px);
+}
+.key-card input::placeholder{ color: var(--ink-soft); opacity: 1; }
+.key-card input:focus-visible,
+.key-card select:focus-visible{ border-color: var(--claret-text); outline-offset: 0; }
+.key-help{ color: var(--ink-soft); font-size: var(--t-sm); line-height: 1.45; }
+.key-help a{ color: var(--claret-text); }
+.key-error{ color: var(--claret-text); font-size: var(--t-sm); font-weight: 600; }
+.key-status{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-4);
+  padding-block: var(--s-3);
+  border-top: 1px solid var(--rule);
+}

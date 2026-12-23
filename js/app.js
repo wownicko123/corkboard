@@ -1,0 +1,1566 @@
+/* Corkboard - app logic for the page shell in index.html.
+   Plain browser script: no modules, no dependencies, no build step.
+   Every AI request goes through window.CorkAI (js/ai.js). Markup and class names follow docs/CONTRACT.md. */
+
+// Tip link. While this is empty the "Tip jar" link and the coffee card stay hidden.
+// Set it to a full https:// address (for example your Buy Me a Coffee page) to show both.
+const COFFEE_URL = "";
+
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------ constants */
+
+  const MAX_PHOTOS = 3;
+  const PICKS_KEY = 'corkboard_saved_picks';       // same key as the previous version: old picks keep loading
+  const SESSION_KEY = 'corkboard_session_v1';      // in-progress state for this tab (never photos)
+  const OLD_NO_DISH = 'no specific dish given - general dinner';   // placeholder the previous version stored for an empty dish
+  const TIP_URL = /^https:\/\/\S+$/i.test(String(COFFEE_URL)) ? String(COFFEE_URL) : '';
+
+  // Static markup kept from the original app. It is the only HTML string in this file and holds no user data.
+  const POUR_ANIM = `<div class="pour-anim"><svg viewBox="0 0 60 90" width="56" height="84" xmlns="http://www.w3.org/2000/svg">
+  <rect class="pour-stream" x="28.5" y="0" width="3" height="24" rx="1.5" fill="#c6a15b"/>
+  <path class="glass-outline" d="M14 26 C14 44 21 50 30 50 C39 50 46 44 46 26 Z" fill="none" stroke="#c6a15b" stroke-width="2"/>
+  <defs><clipPath id="bowlClip"><path d="M14 26 C14 44 21 50 30 50 C39 50 46 44 46 26 Z"/></clipPath></defs>
+  <rect class="wine-fill" x="12" y="50" width="36" height="0" fill="#8b2635" clip-path="url(#bowlClip)"/>
+  <line x1="30" y1="50" x2="30" y2="70" stroke="#c6a15b" stroke-width="2"/>
+  <line x1="30" y1="70" x2="30" y2="78" stroke="#c6a15b" stroke-width="2"/>
+  <line x1="17" y1="78" x2="43" y2="78" stroke="#c6a15b" stroke-width="2" stroke-linecap="round"/>
+</svg></div>`;
+
+  /* ------------------------------------------------------------------ small helpers */
+
+  const $ = (id) => document.getElementById(id);
+
+  function str(value, max) {
+    const s = value == null ? '' : String(value).trim();
+    return max && s.length > max ? s.slice(0, max) : s;
+  }
+
+  const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+
+  let idSeq = 0;
+  const newId = (prefix) => prefix + Date.now().toString(36) + (++idSeq).toString(36);
+
+  // Element builder. Text always goes in as text nodes, so nothing from the AI, storage or file names is parsed as HTML.
+  function el(tag, attrs, kids) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach((key) => {
+        const v = attrs[key];
+        if (v == null || v === false) return;
+        if (key === 'class') node.className = v;
+        else if (key === 'onclick') node.addEventListener('click', v);
+        else if (key === 'disabled') node.disabled = true;
+        else node.setAttribute(key, v === true ? '' : String(v));
+      });
+    }
+    (kids || []).forEach((kid) => { if (kid != null && kid !== false) node.append(kid); });
+    return node;
+  }
+
+  const button = (cls, label, onclick, extra) =>
+    el('button', Object.assign({ type: 'button', class: cls, onclick: onclick }, extra || {}), [label]);
+
+  function readStore(area, key) {
+    try { return window[area].getItem(key); } catch (err) { return null; }
+  }
+  function writeStore(area, key, value) {
+    try { window[area].setItem(key, value); return true; } catch (err) { return false; }
+  }
+
+  /* ------------------------------------------------------------------ currency */
+
+  // Best guess at the diner's currency from the device locale. Used for the budget chips, the sample list and
+  // as a hint to the AI for prices printed without a symbol. A symbol printed on the list always wins.
+  function detectFallbackCurrency() {
+    try {
+      const map = {
+        GB: 'GBP (£)', US: 'USD ($)', CA: 'CAD (C$)', AU: 'AUD (A$)', NZ: 'NZD (NZ$)',
+        IE: 'EUR (€)', DE: 'EUR (€)', FR: 'EUR (€)', IT: 'EUR (€)', ES: 'EUR (€)', NL: 'EUR (€)',
+        PT: 'EUR (€)', AT: 'EUR (€)', BE: 'EUR (€)', GR: 'EUR (€)', FI: 'EUR (€)', LU: 'EUR (€)',
+        MT: 'EUR (€)', CY: 'EUR (€)', EE: 'EUR (€)', LV: 'EUR (€)', LT: 'EUR (€)', SK: 'EUR (€)',
+        SI: 'EUR (€)', HR: 'EUR (€)',
+        JP: 'JPY (¥)', CN: 'CNY (¥)', IN: 'INR (₹)', CH: 'CHF (CHF)',
+        SE: 'SEK (kr)', NO: 'NOK (kr)', DK: 'DKK (kr)',
+        ZA: 'ZAR (R)', SG: 'SGD (S$)', HK: 'HKD (HK$)', AE: 'AED (AED)',
+        MX: 'MXN (MX$)', BR: 'BRL (R$)'
+      };
+      const locales = [];
+      if (navigator.languages && navigator.languages.length) locales.push.apply(locales, navigator.languages);
+      if (navigator.language) locales.unshift(navigator.language);
+      for (let i = 0; i < locales.length; i++) {
+        const locale = String(locales[i] || '');
+        let region = '';
+        const m = locale.match(/[-_]([A-Za-z]{2})(?:[-_]|$)/);
+        if (m) region = m[1].toUpperCase();
+        else if (i === 0) {
+          // "ja", "sv", "de": ask the browser for the most likely region of a bare language tag
+          try { region = (new Intl.Locale(locale).maximize().region || '').toUpperCase(); } catch (err) { region = ''; }
+        }
+        if (region && map[region]) return map[region];
+        if (region) break;
+      }
+      return 'USD ($)';
+    } catch (err) {
+      return 'USD ($)';
+    }
+  }
+
+  // Budget tiers (low / high edges) and the factor used to price the sample list, per currency.
+  // style: 'pre' = £40, 'pre_sp' = CHF 40, 'post' = 400 kr
+  const MONEY_TABLE = {
+    USD: { low: 40, high: 70, factor: 1, round: 1 },
+    GBP: { low: 40, high: 70, factor: 1, round: 1 },
+    EUR: { low: 40, high: 70, factor: 1, round: 1 },
+    CHF: { low: 40, high: 70, factor: 1, round: 1, style: 'pre_sp' },
+    CAD: { low: 55, high: 95, factor: 1.4, round: 1 },
+    AUD: { low: 65, high: 110, factor: 1.6, round: 1 },
+    NZD: { low: 70, high: 120, factor: 1.7, round: 1 },
+    SGD: { low: 80, high: 130, factor: 2, round: 1 },
+    JPY: { low: 6000, high: 10000, factor: 160, round: 100 },
+    CNY: { low: 300, high: 600, factor: 8, round: 10 },
+    INR: { low: 3000, high: 6000, factor: 90, round: 50 },
+    SEK: { low: 500, high: 900, factor: 12, round: 5, style: 'post' },
+    NOK: { low: 500, high: 900, factor: 12, round: 5, style: 'post' },
+    DKK: { low: 350, high: 600, factor: 8, round: 5, style: 'post' },
+    ZAR: { low: 400, high: 800, factor: 12, round: 10 },
+    HKD: { low: 400, high: 700, factor: 9, round: 10 },
+    AED: { low: 200, high: 350, factor: 4.5, round: 5, style: 'pre_sp' },
+    MXN: { low: 800, high: 1500, factor: 20, round: 10 },
+    BRL: { low: 250, high: 450, factor: 6, round: 5 }
+  };
+
+  function currencyInfo() {
+    const hint = detectFallbackCurrency();
+    const code = hint.slice(0, 3);
+    const symbolMatch = hint.match(/\(([^)]+)\)/);
+    const row = MONEY_TABLE[code] || MONEY_TABLE.USD;
+    return {
+      hint: hint, code: code, symbol: symbolMatch ? symbolMatch[1] : '$',
+      low: row.low, high: row.high, factor: row.factor, round: row.round, style: row.style || 'pre'
+    };
+  }
+
+  function formatNumber(n) {
+    if (Math.round(n) !== n) return n.toFixed(2);
+    try { return n.toLocaleString('en-US'); } catch (err) { return String(n); }
+  }
+
+  function formatMoney(n, cur) {
+    const num = formatNumber(n);
+    if (cur.style === 'post') return num + ' ' + cur.symbol;
+    if (cur.style === 'pre_sp') return cur.symbol + ' ' + num;
+    return cur.symbol + num;
+  }
+
+  function budgetLabel(tier, cur) {
+    const lo = formatMoney(cur.low, cur), hi = formatMoney(cur.high, cur);
+    if (tier === 'low') return 'Under ' + lo;
+    if (tier === 'high') return hi + ' and up';
+    if (tier === 'mid') {
+      if (cur.style === 'post') return formatNumber(cur.low) + ' to ' + hi;
+      if (cur.style === 'pre_sp') return lo + ' to ' + formatNumber(cur.high);
+      return lo + ' to ' + hi;
+    }
+    return 'Any';
+  }
+
+  // Plain phrase handed to CorkAI ('' means no budget limit).
+  function budgetPhrase(tier, cur) {
+    const lo = formatMoney(cur.low, cur), hi = formatMoney(cur.high, cur);
+    if (tier === 'low') return 'under ' + lo + ' a bottle';
+    if (tier === 'mid') return 'between ' + lo + ' and ' + hi + ' a bottle';
+    if (tier === 'high') return hi + ' or more a bottle';
+    return '';
+  }
+
+  /* ------------------------------------------------------------------ DOM refs and state */
+
+  const dom = {
+    banner: $('aiBanner'),
+    stepper: $('stepper'),
+    picksLink: $('picksLink'),
+    picksCount: $('picksCount'),
+    tipLink: $('tipLink'),
+    step1: $('step1'),
+    captureArea: $('captureArea'),
+    cameraInput: $('cameraInput'),
+    libraryInput: $('libraryInput'),
+    filesInput: $('filesInput'),
+    photoStrip: $('photoStrip'),
+    sampleBtn: $('sampleBtn'),
+    toStep2: $('toStep2'),
+    readStatus: $('readStatus'),
+    dish: $('mealInput'),
+    prefChips: $('prefChips'),
+    budgetChips: $('budgetChips'),
+    verbosity: $('verbosityToggle'),
+    toStep3: $('toStep3'),
+    backTo1: $('backTo1'),
+    results: $('resultsInner'),
+    toasts: $('toastRegion')
+  };
+  const stepDots = Array.prototype.slice.call(document.querySelectorAll('#stepper [data-step]'));
+
+  const money = currencyInfo();
+  const ui = { step: 1, picksOpen: false };
+  const form = { prefs: new Set(), budget: 'any', verbosity: 'full' };
+
+  let photos = [];                 // { id, blob, url, sample }
+  let photoSeq = 0;
+  let pendingAdds = 0;             // files still being checked
+  let addChain = Promise.resolve();
+  let lastSource = 'library';      // which picker the "add another page" tile opens
+
+  let read = null;                 // list reading job: { id, status: 'busy'|'done'|'error', ... } for the current photos
+  let run = null;                  // pairing in flight: { phase: 'reading'|'pairing', ctl }
+  let results = null;              // last recommendations: { key, readId, dish, recommendations, note }
+  let lastError = null;            // error shown in step 3: { message, retryable, backTo }
+
+  let picks = [];                  // saved picks; this in-memory copy is the fallback when storage is missing
+  const enriching = new Set();     // ids of picks whose details are still being looked up
+
+  /* ------------------------------------------------------------------ toasts */
+
+  const liveToasts = [];
+
+  function toast(message, action) {
+    const region = dom.toasts || document.body;
+    for (let i = liveToasts.length - 1; i >= 0; i--) {
+      if (liveToasts[i].message === message) liveToasts[i].close();
+    }
+    const node = el('div', { class: 'toast' }, [message]);
+    const entry = { message: message, close: close };
+    let timer = 0;
+    function close() {
+      clearTimeout(timer);
+      node.remove();
+      const at = liveToasts.indexOf(entry);
+      if (at !== -1) liveToasts.splice(at, 1);
+    }
+    if (action) {
+      node.append(' ', button('link-btn', action.label, () => { close(); action.run(); }));
+    }
+    region.append(node);
+    liveToasts.push(entry);
+    while (liveToasts.length > 3) liveToasts[0].close();
+    timer = setTimeout(close, action ? 6000 : 4000);
+    return close;
+  }
+
+  /* ------------------------------------------------------------------ errors */
+
+  function appError(code, message, retryable) {
+    return { code: code, message: message, retryable: !!retryable };
+  }
+
+  // CorkAIError carries .code, a friendly .message we show as it is, and .retryable. Anything else is a bug
+  // somewhere: show a generic sentence and allow a manual retry.
+  function normaliseError(err) {
+    if (err && typeof err.code === 'string' && typeof err.message === 'string' && err.message) {
+      return appError(err.code, err.message, err.retryable);
+    }
+    if (err && err.name === 'AbortError') return appError('cancelled', 'Stopped.', false);
+    try { console.warn('Corkboard: unexpected error', err); } catch (e) { /* no console */ }
+    return appError('failed', 'Something went wrong. Please try again.', true);
+  }
+
+  function missingAI() {
+    return appError('unavailable', 'Corkboard needs Claude to read a wine list. Open this page in the Claude app or on claude.ai and try again.', false);
+  }
+
+  /* ------------------------------------------------------------------ AI availability banner */
+
+  function showBanner(text, warn, withRecheck) {
+    const box = dom.banner;
+    if (!box) return;
+    box.textContent = '';
+    if (!text) { box.hidden = true; return; }
+    box.className = warn ? 'notice notice-warn' : 'notice';
+    box.append(text);
+    if (withRecheck) {
+      const again = button('link-btn', 'Check again', () => {
+        again.disabled = true;
+        again.textContent = 'Checking...';
+        checkAI();
+      });
+      box.append(' ', again);
+    }
+    box.hidden = false;
+  }
+
+  // On the standalone website (js/byok.js sets CorkStandalone) scanning runs on the visitor's own API key.
+  const STANDALONE = !!window.CorkStandalone;
+  const UNAVAILABLE_TEXT = STANDALONE
+    ? 'Add your own Anthropic API key below to scan a wine list. Your saved picks work without one.'
+    : 'Corkboard needs Claude to read a wine list, and Claude is not available in this view. '
+      + 'Open Corkboard in the Claude app or on claude.ai to scan a list. Your saved picks still work here.';
+  const NO_IMAGES_TEXT = STANDALONE ? UNAVAILABLE_TEXT
+    : 'Claude cannot receive photos in this view, so Corkboard cannot read a wine list here. '
+      + 'Open Corkboard in the Claude app or on claude.ai to scan a list.';
+
+  // Asks the AI layer whether it can run in this view. This is a capability check, not an AI request.
+  function checkAI() {
+    const ai = window.CorkAI;
+    if (!ai || typeof ai.status !== 'function') { showBanner(UNAVAILABLE_TEXT, true, false); return; }
+    let pending;
+    try { pending = Promise.resolve(ai.status()); } catch (err) { pending = Promise.reject(err); }
+    pending.then((s) => {
+      if (!s || !s.available) showBanner(UNAVAILABLE_TEXT, true, false);
+      else if (s.images === false) showBanner(NO_IMAGES_TEXT, true, false);
+      else showBanner('');
+    }, () => showBanner(UNAVAILABLE_TEXT, true, false));
+  }
+
+  /* ------------------------------------------------------------------ photos */
+
+  function looksLikeImage(file) {
+    if (!file) return false;
+    if (file.type) return /^image\//i.test(file.type);
+    return /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(file.name || '');
+  }
+
+  const shortName = (file) => {
+    const name = str(file && file.name) || 'That file';
+    return name.length > 40 ? name.slice(0, 37) + '...' : name;
+  };
+
+  // Small preview so three full-size camera photos do not sit decoded in memory. The original blob is what the AI gets.
+  function makeThumb(img) {
+    return new Promise((resolve) => {
+      try {
+        const longest = Math.max(img.naturalWidth, img.naturalHeight);
+        if (longest <= 800) { resolve(''); return; }
+        const scale = 480 / longest;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => {
+          try { resolve(blob ? URL.createObjectURL(blob) : ''); } catch (err) { resolve(''); }
+        }, 'image/jpeg', 0.8);
+      } catch (err) { resolve(''); }
+    });
+  }
+
+  // Resolves to a photo record, or null when the browser cannot decode the file as an image.
+  function makePhoto(file) {
+    return new Promise((resolve) => {
+      let url = '';
+      try { url = URL.createObjectURL(file); } catch (err) { resolve(null); return; }
+      const img = new Image();
+      img.onload = () => {
+        if (!img.naturalWidth || !img.naturalHeight) { URL.revokeObjectURL(url); resolve(null); return; }
+        makeThumb(img).then((thumbUrl) => {
+          if (thumbUrl) { URL.revokeObjectURL(url); url = thumbUrl; }
+          resolve({ id: ++photoSeq, blob: file, url: url, sample: false });
+        });
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+      img.src = url;
+    });
+  }
+
+  function queueFiles(fileList, source) {
+    const files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return addChain;
+    pendingAdds += files.length;
+    syncNextButton();
+    addChain = addChain.then(() => addFiles(files, source)).catch(() => {});
+    return addChain;
+  }
+
+  async function addFiles(files, source) {
+    const skipped = [], broken = [];
+    let added = 0, overflow = 0;
+    for (const file of files) {
+      try {
+        if (!looksLikeImage(file)) { skipped.push(file); continue; }
+        if (photos.length >= MAX_PHOTOS) { overflow++; continue; }
+        const photo = await makePhoto(file);
+        if (!photo) { broken.push(file); continue; }
+        if (photos.length >= MAX_PHOTOS) { URL.revokeObjectURL(photo.url); overflow++; continue; }
+        photos.push(photo);
+        added++;
+      } finally {
+        pendingAdds = Math.max(0, pendingAdds - 1);
+      }
+    }
+    if (added) { lastSource = source === 'camera' ? 'camera' : 'library'; photosChanged(); }
+    else syncNextButton();
+    if (overflow) toast('Only ' + MAX_PHOTOS + ' photos fit. Remove one to add another.');
+    if (broken.length === 1) toast("Couldn't open \u201c" + shortName(broken[0]) + '\u201d as a photo. Try a JPEG or PNG.');
+    else if (broken.length > 1) toast("Couldn't open " + broken.length + ' of those as photos. Try JPEG or PNG.');
+    if (skipped.length === 1) toast('\u201c' + shortName(skipped[0]) + '\u201d is not a photo, so it was skipped.');
+    else if (skipped.length > 1) toast(skipped.length + ' files were not photos, so they were skipped.');
+  }
+
+  function removePhoto(id) {
+    const at = photos.findIndex((p) => p.id === id);
+    if (at === -1) return;
+    URL.revokeObjectURL(photos[at].url);
+    photos.splice(at, 1);
+    photosChanged();
+    const removeButtons = dom.photoStrip.querySelectorAll('.photo-remove');
+    if (removeButtons.length) removeButtons[Math.min(at, removeButtons.length - 1)].focus();
+    else focusNode($('step1Title'));
+  }
+
+  function clearPhotos() {
+    photos.forEach((p) => URL.revokeObjectURL(p.url));
+    photos = [];
+  }
+
+  // The list we read (and anything derived from it) belongs to one exact set of photos.
+  function photosChanged() {
+    cancelRun();
+    dropRead();
+    lastError = null;
+    renderPhotos();
+    renderReadStatus();
+    persist();
+  }
+
+  function syncNextButton() {
+    if (dom.toStep2) dom.toStep2.disabled = photos.length === 0 || pendingAdds > 0;
+  }
+
+  function renderPhotos() {
+    const strip = dom.photoStrip;
+    strip.textContent = '';
+    photos.forEach((photo, i) => {
+      const n = i + 1;
+      strip.append(el('figure', { class: 'photo-thumb' }, [
+        el('img', { src: photo.url, alt: 'Wine list photo ' + n, draggable: 'false' }),
+        photo.sample ? el('figcaption', { class: 'sample-tag' }, ['Sample list']) : null,
+        button('photo-remove', '\u00d7', () => removePhoto(photo.id), { 'aria-label': 'Remove photo ' + n })
+      ]));
+    });
+    if (photos.length && photos.length < MAX_PHOTOS) {
+      // A <label> for one of the hidden file inputs, so the browser opens the picker itself (camera again after a camera shot).
+      strip.append(el('label', { class: 'photo-add', for: lastSource === 'camera' ? 'cameraInput' : 'libraryInput' }, ['Add another page']));
+    }
+    strip.hidden = photos.length === 0;
+    syncNextButton();
+  }
+
+  function wireCapture() {
+    [['cameraInput', 'camera'], ['libraryInput', 'library'], ['filesInput', 'files']].forEach((pair) => {
+      const input = dom[pair[0]];
+      if (!input) return;
+      // The zones are <label>s for these inputs, so the browser opens the picker by itself. This only stops it
+      // opening when there is no room left.
+      input.addEventListener('click', (e) => {
+        if (photos.length + pendingAdds >= MAX_PHOTOS) {
+          e.preventDefault();
+          toast('You already have ' + MAX_PHOTOS + ' photos. Remove one to add another.');
+        }
+      });
+      input.addEventListener('change', () => {
+        const files = Array.prototype.slice.call(input.files || []);
+        input.value = '';                       // so the same file can be chosen again
+        queueFiles(files, pair[1]);
+      });
+    });
+
+    const hasFiles = (e) => !!e.dataTransfer && Array.prototype.slice.call(e.dataTransfer.types || []).indexOf('Files') !== -1;
+    const overStep1 = (e) => ui.step === 1 && !ui.picksOpen && dom.step1 && dom.step1.contains(e.target);
+    const setDragging = (on) => { if (dom.captureArea) dom.captureArea.classList.toggle('is-dragover', on); };
+
+    document.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();                       // without this the browser would leave the app to open the file
+      const ok = overStep1(e);
+      try { e.dataTransfer.dropEffect = ok ? 'copy' : 'none'; } catch (err) { /* read-only in some browsers */ }
+      setDragging(ok);
+    });
+    document.addEventListener('dragleave', (e) => {
+      if (!e.relatedTarget || !dom.step1 || !dom.step1.contains(e.relatedTarget)) setDragging(false);
+    });
+    document.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      setDragging(false);
+      if (overStep1(e)) queueFiles(e.dataTransfer.files, 'library');
+    });
+
+    document.addEventListener('paste', (e) => {
+      if (ui.step !== 1 || ui.picksOpen || !e.clipboardData) return;
+      let files = Array.prototype.slice.call(e.clipboardData.files || []);
+      if (!files.length && e.clipboardData.items) {
+        files = Array.prototype.slice.call(e.clipboardData.items)
+          .filter((item) => item.kind === 'file')
+          .map((item) => item.getAsFile())
+          .filter(Boolean);
+      }
+      const images = files.filter(looksLikeImage);
+      if (!images.length) return;
+      e.preventDefault();
+      queueFiles(images, 'library');
+    });
+
+    if (dom.sampleBtn) dom.sampleBtn.addEventListener('click', addSample);
+  }
+
+  /* ------------------------------------------------------------------ sample list */
+
+  // Entirely invented wines and producers. Prices are scaled into the device's likely currency.
+  const SAMPLE_WINES = [
+    ['Sparkling', 'Crémant Brut, Domaine de la Licorne Endormie', 'NV', 'Loire, France', 48, 11],
+    ['Sparkling', 'Prosecco Extra Dry, Cantina del Gatto Volante', 'NV', 'Veneto, Italy', 38, 9],
+    ['White', 'Sauvignon Blanc, Kite & Lantern Cellars', '2023', 'Marlborough, New Zealand', 36, 9],
+    ['White', 'Albariño, Bodegas El Dragón Tímido', '2022', 'Rías Baixas, Spain', 42, 0],
+    ['White', 'Riesling Kabinett, Weingut Mondschaf', '2022', 'Mosel, Germany', 44, 0],
+    ['White', 'Chardonnay, Wobbly Ladder Vineyards', '2021', 'Sonoma Coast, USA', 58, 0],
+    ['White', 'Chablis, Domaine du Petit Nuage', '2021', 'Burgundy, France', 62, 0],
+    ['Red', 'Malbec, Finca Nube de Algodón', '2021', 'Mendoza, Argentina', 40, 9.5],
+    ['Red', 'Chianti Classico, Fattoria del Riccio Curioso', '2020', 'Tuscany, Italy', 44, 0],
+    ['Red', 'Rioja Reserva, Bodegas El Búho Dormilón', '2017', 'Rioja, Spain', 46, 11],
+    ['Red', 'Pinot Noir, Three-Legged Heron Estate', '2021', 'Central Otago, New Zealand', 64, 0],
+    ['Red', 'Châteauneuf-du-Pape, Château de Nulle-Part', '2018', 'Rhône, France', 85, 0]
+  ];
+
+  function samplePrice(base, cur, isGlass) {
+    if (!base) return '';
+    const unit = cur.round === 1 && isGlass ? 0.5 : cur.round;
+    return formatMoney(Math.round((base * cur.factor) / unit) * unit, cur);
+  }
+
+  function drawSampleList() {
+    const W = 1200, H = 1600, LEFT = 110, RIGHT = W - 110;
+    const serif = 'Georgia, "Times New Roman", Times, serif';
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const g = canvas.getContext('2d');
+    if (!g) return null;
+
+    g.fillStyle = '#f7f1e3'; g.fillRect(0, 0, W, H);
+    g.strokeStyle = '#b3965a'; g.lineWidth = 3; g.strokeRect(40, 40, W - 80, H - 80);
+    g.lineWidth = 1; g.strokeRect(54, 54, W - 108, H - 108);
+
+    g.textBaseline = 'alphabetic';
+    g.textAlign = 'center';
+    g.fillStyle = '#2a1620';
+    g.font = '600 58px ' + serif;
+    g.fillText('Corkboard Sample Wine List', W / 2, 150);
+    g.fillStyle = '#7a6470';
+    g.font = 'italic 27px ' + serif;
+    g.fillText('A made-up list for trying the app. Every wine and producer here is fictional.', W / 2, 198);
+
+    let y = 236, section = '';
+    SAMPLE_WINES.forEach((row) => {
+      if (row[0] !== section) {
+        section = row[0];
+        y += 58;
+        g.textAlign = 'left';
+        g.fillStyle = '#8b2635';
+        g.font = '600 32px ' + serif;
+        g.fillText(section.toUpperCase(), LEFT, y);
+        g.textAlign = 'right';
+        g.fillStyle = '#7a6470';
+        g.font = '22px ' + serif;
+        g.fillText('bottle', RIGHT, y);
+        g.strokeStyle = '#b3965a'; g.lineWidth = 1.5;
+        g.beginPath(); g.moveTo(LEFT, y + 14); g.lineTo(RIGHT, y + 14); g.stroke();
+        y += 16;
+      }
+      y += 46;
+      const bottle = samplePrice(row[4], money, false);
+      const glass = samplePrice(row[5], money, true);
+      g.textAlign = 'right';
+      g.fillStyle = '#2a1620';
+      g.font = '600 31px ' + serif;
+      g.fillText(bottle, RIGHT, y);
+      const room = RIGHT - LEFT - g.measureText(bottle).width - 40;
+      g.textAlign = 'left';
+      let size = 31;
+      g.font = '600 ' + size + 'px ' + serif;
+      while (size > 20 && g.measureText(row[1]).width > room) { size--; g.font = '600 ' + size + 'px ' + serif; }
+      g.fillText(row[1], LEFT, y);
+      y += 34;
+      g.fillStyle = '#6b5560';
+      g.font = '24px ' + serif;
+      g.fillText(row[2] + '  \u00b7  ' + row[3], LEFT, y);
+      if (glass) {
+        g.textAlign = 'right';
+        g.fillText('glass ' + glass, RIGHT, y);
+      }
+      y += 6;
+    });
+
+    g.textAlign = 'center';
+    g.fillStyle = '#7a6470';
+    g.font = 'italic 22px ' + serif;
+    g.fillText('Sample only. Not a real restaurant, and none of these wines exist.', W / 2, H - 78);
+    return canvas;
+  }
+
+  function addSample() {
+    if (photos.some((p) => p.sample)) { toast('The sample list is already added.'); return; }
+    if (photos.length + pendingAdds >= MAX_PHOTOS) { toast('You already have ' + MAX_PHOTOS + ' photos. Remove one to add another.'); return; }
+    pendingAdds++;
+    syncNextButton();
+    addChain = addChain.then(() => new Promise((resolve) => {
+      const fail = () => { toast("Couldn't draw the sample list on this device."); resolve(); };
+      try {
+        const canvas = drawSampleList();
+        if (!canvas || !canvas.toBlob) { fail(); return; }
+        canvas.toBlob((blob) => {
+          if (!blob) { fail(); return; }
+          if (photos.length >= MAX_PHOTOS) { toast('Only ' + MAX_PHOTOS + ' photos fit. Remove one to add another.'); resolve(); return; }
+          let url = '';
+          try { url = URL.createObjectURL(blob); } catch (err) { fail(); return; }
+          photos.push({ id: ++photoSeq, blob: blob, url: url, sample: true });
+          resolve(true);
+        }, 'image/png');
+      } catch (err) { fail(); }
+    })).then((added) => {
+      pendingAdds = Math.max(0, pendingAdds - 1);
+      if (added) photosChanged(); else syncNextButton();
+    }).catch(() => {});
+  }
+
+  /* ------------------------------------------------------------------ steps */
+
+  function setShown(node, show) {
+    if (!node) return;
+    node.hidden = !show;
+    node.style.display = show ? '' : 'none';     // the shell hides steps 2 and 3 with an inline style
+  }
+
+  function syncChrome() {
+    const shown = ui.picksOpen ? 3 : ui.step;
+    for (let n = 1; n <= 3; n++) setShown($('step' + n), n === shown);
+    stepDots.forEach((dot) => {
+      const s = Number(dot.dataset.step);
+      const active = !ui.picksOpen && s === ui.step;
+      dot.classList.toggle('active', active);
+      dot.classList.toggle('done', s < ui.step);
+      if (active) dot.setAttribute('aria-current', 'step'); else dot.removeAttribute('aria-current');
+    });
+    if (dom.picksLink) {
+      if (ui.picksOpen) dom.picksLink.setAttribute('aria-current', 'true'); else dom.picksLink.removeAttribute('aria-current');
+    }
+  }
+
+  function focusNode(node) {
+    if (!node) return;
+    if (!node.hasAttribute('tabindex')) node.setAttribute('tabindex', '-1');
+    try { node.focus({ preventScroll: true }); } catch (err) { try { node.focus(); } catch (err2) { /* not focusable */ } }
+  }
+
+  // Moves keyboard and screen-reader focus to the heading of whatever is now showing.
+  function focusStep() {
+    const shown = ui.picksOpen ? 3 : ui.step;
+    let target = null;
+    if (shown === 1) target = $('step1Title');
+    else if (shown === 2) target = $('step2Title');
+    else target = dom.results.querySelector('h2, .loading-text, .error-box');
+    focusNode(target);
+    try { window.scrollTo(0, 0); } catch (err) { /* nothing to scroll */ }
+  }
+
+  const hasList = () => photos.length > 0 || !!(read && read.status === 'done');
+
+  function goToStep(n, opts) {
+    if (n !== 3) { cancelRun(); lastError = null; }   // leaving the loading screen stops the pairing request
+    ui.step = n;
+    ui.picksOpen = false;
+    syncChrome();
+    if (n === 2) renderReadStatus();
+    if (n === 3) renderStep3();
+    if (!opts || opts.focus !== false) focusStep();
+    persist();
+  }
+
+  function onStepClick(n) {
+    if (n === 1) { goToStep(1); return; }
+    if (pendingAdds) { toast('Still adding your photo. Try again in a moment.'); return; }
+    if (!hasList()) {
+      toast('Add a photo of the wine list first.');
+      if (ui.step !== 1 || ui.picksOpen) goToStep(1);
+      return;
+    }
+    if (n === 2) {
+      const cameFromPhotos = ui.step === 1 && !ui.picksOpen;
+      if (cameFromPhotos) startRead();
+      goToStep(2);
+      return;
+    }
+    if (run || (results && results.key === inputKey(results.readId, currentInputs()))) { goToStep(3); return; }
+    runPairing();
+  }
+
+  function openPicks() {
+    ui.picksOpen = true;
+    syncChrome();
+    renderStep3();
+    focusStep();
+    persist();
+  }
+
+  function closePicks() {
+    let back = ui.step;
+    if (back === 3 && !run && !lastError && !results) back = hasList() ? 2 : 1;
+    if (back === 2 && !hasList()) back = 1;
+    goToStep(back);
+  }
+
+  /* ------------------------------------------------------------------ reading the list (background) */
+
+  function cleanWines(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((w) => w && typeof w === 'object')
+      .map((w) => ({
+        name: str(w.name, 300), vintage: str(w.vintage, 30), region: str(w.region, 150),
+        price: str(w.price, 60), glassPrice: str(w.glassPrice, 60), section: str(w.section, 100)
+      }))
+      .filter((w) => w.name)
+      .slice(0, 500);
+  }
+
+  function dropRead() {
+    const job = read;
+    read = null;
+    results = null;
+    if (job && job.status === 'busy' && job.ctl) job.ctl.abort();
+  }
+
+  // Starts CorkAI.extractWines for the current photos unless a read is already running or finished.
+  // Only ever called from a tap (Next, the stepper, Find my pairing, Try again).
+  function startRead() {
+    if (read && (read.status !== 'error' || !read.error.retryable)) return read;   // running, done, or not worth retrying
+    if (!photos.length) return read;
+    const ai = window.CorkAI;
+    const ctl = new AbortController();
+    const photoCount = photos.length;
+    const job = { id: newId('r'), status: 'busy', ctl: ctl, stage: 'reading', winesSoFar: 0,
+      wines: [], truncated: false, pagesRead: 0, error: null, promise: null };
+    read = job;
+    results = null;
+    const onProgress = (p) => {
+      if (read !== job || job.status !== 'busy' || !p) return;
+      if (p.stage === 'preparing' || p.stage === 'reading') job.stage = p.stage;
+      if (typeof p.winesSoFar === 'number' && p.winesSoFar >= 0) job.winesSoFar = Math.floor(p.winesSoFar);
+      paintReadProgress();
+    };
+    job.promise = Promise.resolve()
+      .then(() => {
+        if (!ai || typeof ai.extractWines !== 'function') throw missingAI();
+        return ai.extractWines(photos.map((p) => p.blob), { currencyHint: money.hint, signal: ctl.signal, onProgress: onProgress });
+      })
+      .then((res) => {
+        const wines = cleanWines(res && res.wines);
+        if (!wines.length) {
+          throw appError('no_wine_list', "We couldn't find any wines in that photo. Try a closer, well-lit shot.", true);
+        }
+        job.status = 'done';
+        job.wines = wines;
+        job.truncated = !!(res && res.truncated);
+        job.pagesRead = Number(res && res.pagesRead) > 0 ? Math.floor(Number(res.pagesRead)) : photoCount;
+      })
+      .catch((err) => {
+        job.status = 'error';
+        job.error = normaliseError(err);
+      })
+      .then(() => {
+        if (read === job) {
+          if (job.status === 'error' && job.error.code === 'cancelled') read = null;   // stopped: back to a quiet state
+          renderReadStatus();
+          persist();
+        }
+        return job;
+      });
+    renderReadStatus();
+    return job;
+  }
+
+  function readingText(job) {
+    if (job.stage === 'preparing' && !job.winesSoFar) return 'Getting your photos ready...';
+    return 'Reading the list...' + (job.winesSoFar ? ' ' + plural(job.winesSoFar, 'wine') + ' so far' : '');
+  }
+
+  function renderReadStatus() {
+    const box = dom.readStatus;
+    if (!box) return;
+    box.classList.remove('is-busy', 'is-done', 'is-error');
+    box.textContent = '';
+    if (!read) { box.hidden = true; return; }
+    const text = el('span', { class: 'read-text' }, []);
+    box.append(text);
+    if (read.status === 'busy') {
+      box.classList.add('is-busy');
+      text.textContent = readingText(read);
+    } else if (read.status === 'done') {
+      box.classList.add('is-done');
+      text.textContent = plural(read.wines.length, 'wine') + ' read';
+    } else {
+      box.classList.add('is-error');
+      text.textContent = read.error.message;
+      if (read.error.retryable && photos.length) {
+        box.append(button('link-btn', 'Try again', () => { startRead(); }));
+      }
+    }
+    box.hidden = false;
+  }
+
+  function paintReadProgress() {
+    if (!read || read.status !== 'busy') return;
+    const text = dom.readStatus && dom.readStatus.querySelector('.read-text');
+    if (text) text.textContent = readingText(read);
+    paintLoadingText();
+  }
+
+  /* ------------------------------------------------------------------ pairing */
+
+  function currentInputs() {
+    const prefs = Array.prototype.slice.call(dom.prefChips.querySelectorAll('[data-val]'))
+      .map((chip) => chip.dataset.val)
+      .filter((val) => form.prefs.has(val));
+    return { dish: str(dom.dish.value, 300), prefs: prefs, budget: form.budget, verbosity: form.verbosity };
+  }
+
+  const inputKey = (readId, inp) => JSON.stringify([readId, inp.dish, inp.prefs, inp.budget, inp.verbosity]);
+
+  function cleanRecs(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((r) => r && typeof r === 'object')
+      .map((r) => ({
+        wine: str(r.wine, 300), vintage: str(r.vintage, 30), price: str(r.price, 60), glassPrice: str(r.glassPrice, 60),
+        profile: str(r.profile, 40), reason: str(r.reason, 1200), serve: str(r.serve, 300)
+      }))
+      .filter((r) => r.wine)
+      .slice(0, 3);
+  }
+
+  function cancelRun() {
+    const job = run;
+    run = null;
+    if (job && job.ctl) job.ctl.abort();
+  }
+
+  // The Stop button: abandon the pairing and whatever request is in flight, then go back to the meal step.
+  function stopRun() {
+    cancelRun();
+    if (read && read.status === 'busy') dropRead();
+    goToStep(2);
+  }
+
+  function loadingText() {
+    if (run && run.phase === 'pairing') return 'Weighing pairings for your dish...';
+    if (read && read.status === 'busy') {
+      if (read.stage === 'preparing' && !read.winesSoFar) return 'Getting your photos ready...';
+      return 'Reading every wine off the list...' + (read.winesSoFar ? ' ' + plural(read.winesSoFar, 'wine') + ' so far' : '');
+    }
+    return 'Reading every wine off the list...';
+  }
+
+  function paintLoadingText() {
+    if (!run) return;
+    const p = dom.results.querySelector('.loading-text');
+    if (!p) return;
+    const text = loadingText();
+    if (p.textContent !== text) p.textContent = text;
+  }
+
+  function showOutcome() {
+    persist();
+    if (ui.picksOpen) {
+      toast(results ? 'Your pairing is ready.' : 'The pairing hit a problem.', { label: 'Show', run: () => goToStep(3) });
+    } else if (ui.step === 3) {
+      renderStep3();
+      focusStep();
+    }
+  }
+
+  // "Find my pairing": wait for (or reuse) the list we read, then ask for recommendations. One request per tap.
+  function runPairing() {
+    return pairingFlow().catch((err) => {
+      run = null;
+      const e = normaliseError(err);
+      lastError = { message: e.message, retryable: true, backTo: 2 };
+      showOutcome();
+    });
+  }
+
+  async function pairingFlow() {
+    cancelRun();
+    lastError = null;
+    if (!hasList()) {
+      toast('Add a photo of the wine list first.');
+      goToStep(1);
+      return;
+    }
+    // A list that failed to read in a way worth retrying is read again by this tap; other failures are shown as they are.
+    startRead();
+    const list = read;
+    const job = { phase: 'reading', ctl: null };
+    run = job;
+    goToStep(3);
+
+    if (list.status === 'busy') await list.promise;
+    if (run !== job) return;                                  // stopped, or the viewer moved on
+    if (read !== list) { run = null; goToStep(2); return; }   // the photos changed underneath us
+    if (list.status !== 'done') {
+      run = null;
+      const code = list.error.code;
+      lastError = { message: list.error.message, retryable: list.error.retryable && photos.length > 0,
+        backTo: (code === 'no_wine_list' || code === 'image_rejected') && photos.length ? 1 : 2 };
+      showOutcome();
+      return;
+    }
+
+    const inputs = currentInputs();
+    const ctl = new AbortController();                        // a fresh controller for every request
+    job.phase = 'pairing';
+    job.ctl = ctl;
+    paintLoadingText();
+
+    let res;
+    try {
+      const ai = window.CorkAI;
+      if (!ai || typeof ai.recommend !== 'function') throw missingAI();
+      res = await ai.recommend({
+        wines: list.wines.map((w) => Object.assign({}, w)),
+        meal: inputs.dish,                        // '' when the dish box is empty: the AI layer handles "no dish"
+        prefs: inputs.prefs,
+        budget: budgetPhrase(inputs.budget, money),
+        verbosity: inputs.verbosity,
+        currencyHint: money.hint
+      }, { signal: ctl.signal, onProgress: () => { if (run === job) paintLoadingText(); } });
+    } catch (err) {
+      if (run !== job) return;
+      run = null;
+      const e = normaliseError(err);
+      if (e.code === 'cancelled') { goToStep(2); return; }
+      lastError = { message: e.message, retryable: e.retryable, backTo: 2 };
+      showOutcome();
+      return;
+    }
+    if (run !== job) return;
+    run = null;
+    const recs = cleanRecs(res && res.recommendations);
+    if (!recs.length) {
+      lastError = { message: 'Nothing on this list fitted that dish. Change the dish or loosen a preference, then try again.', retryable: true, backTo: 2 };
+    } else {
+      results = { key: inputKey(list.id, inputs), readId: list.id, dish: inputs.dish, recommendations: recs, note: str(res && res.note, 600) };
+    }
+    showOutcome();
+  }
+
+  /* ------------------------------------------------------------------ step 3 views */
+
+  function renderStep3() {
+    dom.results.textContent = '';
+    if (ui.picksOpen) renderPicks();
+    else if (run) renderLoading();
+    else if (lastError) renderError();
+    else if (results && read && read.status === 'done') renderResults();
+  }
+
+  function renderLoading() {
+    const holder = document.createElement('template');
+    holder.innerHTML = POUR_ANIM;                 // fixed markup defined at the top of this file
+    const anim = holder.content.firstElementChild;
+    anim.setAttribute('aria-hidden', 'true');
+    dom.results.append(el('div', { class: 'loading' }, [
+      anim,
+      el('p', { class: 'loading-text' }, [loadingText()]),
+      button('stop-btn', 'Stop', stopRun)
+    ]));
+  }
+
+  function renderError() {
+    const err = lastError;
+    dom.results.append(el('div', { class: 'error-box', role: 'alert' }, [el('p', null, [err.message])]));
+    if (err.retryable) dom.results.append(button('btn-primary', 'Try again', () => { runPairing(); }));
+    dom.results.append(button('btn-ghost', 'Back', () => goToStep(err.backTo === 1 || !hasList() ? 1 : 2)));
+  }
+
+  function badgeClass(profile) {
+    if (profile === 'Safe Bet') return 'safe';
+    if (profile === 'Adventurous Pick') return 'adventurous';
+    return 'value';
+  }
+
+  function regionFor(rec) {
+    const wines = read ? read.wines : [];
+    const sameName = wines.filter((w) => w.name === rec.wine);
+    const hit = sameName.find((w) => w.vintage === rec.vintage) || sameName[0]
+      || wines.find((w) => w.name.toLowerCase() === rec.wine.toLowerCase());
+    return hit ? hit.region : '';
+  }
+
+  const nameWithVintage = (wine, vintage) => (vintage && wine.indexOf(vintage) === -1 ? wine + ' ' + vintage : wine);
+
+  function renderResults() {
+    const box = dom.results;
+    const list = read;
+    box.append(el('h2', null, ["Tonight's pours"]));
+    box.append(el('p', { class: 'list-meta' }, [
+      plural(list.wines.length, 'wine') + ' read' + (list.pagesRead ? ' from ' + plural(list.pagesRead, 'photo') : '')
+    ]));
+    if (list.truncated) {
+      box.append(el('p', { class: 'notice notice-warn' }, [
+        'This list was too long to read in one go, so some wines may be missing. Scan one page at a time to cover the rest.'
+      ]));
+    }
+    if (results.note) box.append(el('p', { class: 'notice' }, [results.note]));
+
+    results.recommendations.forEach((rec) => {
+      const meta = [rec.vintage, regionFor(rec)].filter(Boolean).join(' \u00b7 ');
+      const price = el('p', { class: 'price' }, []);
+      if (rec.price) {
+        price.append(rec.price);
+        if (rec.glassPrice) price.append(' ', el('span', { class: 'glass-price' }, [rec.glassPrice + ' by the glass']));
+      } else if (rec.glassPrice) {
+        price.append(rec.glassPrice + ' by the glass');
+      } else {
+        price.classList.add('is-missing');
+        price.append('Price not listed');
+      }
+
+      const save = button('btn-save', 'Remember this pick', () => toggleSave(rec));
+      save._rec = rec;
+      syncSaveButton(save);
+
+      box.append(el('article', { class: 'result-card' }, [
+        el('div', { class: 'badge ' + badgeClass(rec.profile) }, [rec.profile || 'Pick']),
+        el('h3', null, [rec.wine]),
+        meta ? el('p', { class: 'wine-meta' }, [meta]) : null,
+        price,
+        el('p', { class: 'reason' }, [rec.reason]),
+        rec.serve ? el('p', { class: 'serve-tip' }, [rec.serve]) : null,
+        el('div', { class: 'result-actions' }, [
+          save,
+          button('icon-btn', 'Copy name', () => copyText(nameWithVintage(rec.wine, rec.vintage)))
+        ])
+      ]));
+    });
+
+    const rows = list.wines.map((w) => el('tr', null, [
+      el('td', null, [w.name]), el('td', null, [w.vintage]), el('td', null, [w.price]), el('td', null, [w.glassPrice])
+    ]));
+    box.append(el('details', { class: 'list-details' }, [
+      el('summary', null, ['See all ' + plural(list.wines.length, 'wine') + ' we read']),
+      el('div', { class: 'list-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Wines read from the list' }, [
+        el('table', { class: 'list-table' }, [
+          el('thead', null, [el('tr', null, ['Wine', 'Vintage', 'Bottle', 'Glass'].map((t) => el('th', { scope: 'col' }, [t])))]),
+          el('tbody', null, rows)
+        ])
+      ])
+    ]));
+
+    if (TIP_URL) {
+      box.append(el('div', { class: 'coffee-card' }, [
+        el('p', null, ['Found a bottle you love? Corkboard is free to use, and a coffee helps keep it that way.']),
+        el('a', { class: 'coffee-btn', href: TIP_URL, target: '_blank', rel: 'noopener' }, ['Buy me a coffee'])
+      ]));
+    }
+    box.append(button('btn-primary', 'Try a different dish', () => goToStep(2)));
+    box.append(button('btn-ghost', 'Scan a different list', scanDifferentList));
+  }
+
+  function scanDifferentList() {
+    cancelRun();
+    clearPhotos();
+    dropRead();
+    lastError = null;
+    renderPhotos();
+    renderReadStatus();
+    goToStep(1);
+  }
+
+  /* ------------------------------------------------------------------ copy */
+
+  function legacyCopy(text) {
+    try {
+      const active = document.activeElement;
+      const area = el('textarea', { class: 'visually-hidden', readonly: true, 'aria-hidden': 'true' }, []);
+      area.value = text;
+      document.body.append(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      if (active && active.focus) active.focus();
+      return !!ok;
+    } catch (err) { return false; }
+  }
+
+  // Runs inside the click handler, as the host frame requires for clipboard writes.
+  function copyText(text) {
+    let settled = false;
+    const ok = () => { if (!settled) { settled = true; toast('Name copied.'); } };
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      toast(legacyCopy(text) ? 'Name copied.' : "Couldn't copy here. Press and hold the name to copy it.");
+    };
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text).then(ok, fail);
+        return;
+      }
+    } catch (err) { /* fall through to the older way */ }
+    fail();
+  }
+
+  /* ------------------------------------------------------------------ saved picks */
+
+  function cleanPick(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const wine = str(raw.wine, 300);
+    if (!wine) return null;
+    let dish = str(raw.dish, 300);
+    if (dish === OLD_NO_DISH) dish = '';
+    return {
+      id: str(raw.id, 60) || newId('p'),
+      wine: wine,
+      vintage: str(raw.vintage, 30),
+      dish: dish,
+      priceOnMenu: str(raw.priceOnMenu, 80),
+      description: str(raw.description, 600),
+      priceRange: str(raw.priceRange, 200),
+      whereToBuy: str(raw.whereToBuy, 300),
+      savedAt: str(raw.savedAt, 40)
+    };
+  }
+
+  function loadPicks() {
+    const raw = readStore('localStorage', PICKS_KEY);
+    if (raw == null) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      const seen = new Set();
+      picks = parsed.map(cleanPick).filter(Boolean).map((p) => {
+        if (seen.has(p.id)) p.id = newId('p');
+        seen.add(p.id);
+        return p;
+      });
+    } catch (err) { /* unreadable data: keep what we have in memory */ }
+  }
+
+  function storePicks() {
+    writeStore('localStorage', PICKS_KEY, JSON.stringify(picks));   // when this fails the in-memory copy still backs the UI
+    syncPicksCount();
+  }
+
+  function syncPicksCount() {
+    const n = picks.length;
+    if (dom.picksCount) {
+      dom.picksCount.textContent = n ? String(n) : '';
+      dom.picksCount.hidden = n === 0;
+    }
+    if (dom.picksLink) dom.picksLink.setAttribute('aria-label', n ? 'My picks, ' + n + ' saved' : 'My picks');
+  }
+
+  const findSaved = (rec) => results
+    ? picks.find((p) => p.wine === rec.wine && p.vintage === rec.vintage && p.dish === results.dish)
+    : null;
+
+  // "Remember this pick" is a toggle: pressed once it is saved, and a second tap removes the pick again (with Undo).
+  function syncSaveButton(btn) {
+    const saved = btn._rec ? findSaved(btn._rec) : null;
+    const busy = !!saved && enriching.has(saved.id);
+    const done = !!saved && !busy;
+    btn.textContent = busy ? 'Saving...' : saved ? 'Remembered' : 'Remember this pick';
+    btn.classList.toggle('saved', done);
+    btn.setAttribute('aria-pressed', done ? 'true' : 'false');
+    if (busy) { btn.setAttribute('aria-busy', 'true'); btn.setAttribute('aria-disabled', 'true'); }
+    else { btn.removeAttribute('aria-busy'); btn.removeAttribute('aria-disabled'); }
+  }
+
+  function syncSaveButtons() {
+    Array.prototype.forEach.call(dom.results.querySelectorAll('.btn-save'), syncSaveButton);
+  }
+
+  // The pick is stored straight away, then CorkAI.enrich adds the tasting note and retail details when it answers.
+  // If that request fails the pick simply stays as it is.
+  function toggleSave(rec) {
+    const saved = findSaved(rec);
+    if (!saved) { savePick(rec); return; }
+    if (enriching.has(saved.id)) return;          // still saving: ignore extra taps
+    forgetPick(saved.id);
+    syncSaveButtons();
+  }
+
+  function savePick(rec) {
+    if (!results || findSaved(rec)) { syncSaveButtons(); return; }
+    const pick = cleanPick({
+      id: newId('p'), wine: rec.wine, vintage: rec.vintage, dish: results.dish,
+      priceOnMenu: rec.price || (rec.glassPrice ? rec.glassPrice + ' a glass' : ''),
+      savedAt: new Date().toISOString()
+    });
+    picks.unshift(pick);
+    enriching.add(pick.id);
+    storePicks();
+    syncSaveButtons();
+
+    const finish = (info) => {
+      enriching.delete(pick.id);
+      const stored = picks.find((p) => p.id === pick.id);
+      if (stored && info && typeof info === 'object') {
+        stored.description = str(info.description, 600);
+        stored.priceRange = str(info.priceRange, 200);
+        stored.whereToBuy = str(info.whereToBuy, 300);
+        storePicks();
+      }
+      syncSaveButtons();
+      if (ui.picksOpen) refreshPicks();
+    };
+    let pending;
+    try {
+      const ai = window.CorkAI;
+      if (!ai || typeof ai.enrich !== 'function') throw missingAI();
+      pending = Promise.resolve(ai.enrich({ wine: rec.wine, vintage: rec.vintage, priceOnMenu: rec.price, currencyHint: money.hint }, {}));
+    } catch (err) { pending = Promise.reject(err); }
+    pending.then(finish, () => finish(null));
+  }
+
+  function formatSavedDate(iso) {
+    try {
+      const d = new Date(iso);
+      if (!iso || isNaN(d.getTime())) return '';
+      return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    } catch (err) { return ''; }
+  }
+
+  function retailText(text) {
+    let t = str(text).replace(/[\s,;:-]*\(?\bretail\b\)?\.?$/i, '').replace(/\.$/, '').trim();
+    if (!t) return '';
+    if (!/\b(retail|typical|typically)\b/i.test(t)) t = 'Typical retail ' + t;
+    return t;
+  }
+
+  function renderPicks() {
+    const box = dom.results;
+    box.append(el('h2', null, ['My picks']));
+    if (!picks.length) {
+      box.append(el('div', { class: 'empty-state' }, [
+        el('p', null, ['Nothing saved yet. Tap "Remember this pick" on a recommendation to keep it here.'])
+      ]));
+    }
+    picks.forEach((pick, i) => {
+      const meta = [
+        pick.vintage ? (/^\d{4}$/.test(pick.vintage) ? pick.vintage + ' vintage' : pick.vintage) : '',
+        pick.dish ? 'With ' + pick.dish : '',
+        formatSavedDate(pick.savedAt),
+        pick.priceOnMenu ? pick.priceOnMenu + ' on the list' : ''
+      ].filter(Boolean).join(' \u00b7 ');
+      const buy = [retailText(pick.priceRange), str(pick.whereToBuy).replace(/\.$/, '')].filter(Boolean).join(' \u00b7 ');
+      const waiting = enriching.has(pick.id);
+      box.append(el('article', { class: 'history-item' }, [
+        el('h3', null, [pick.wine]),
+        meta ? el('p', { class: 'pick-meta' }, [meta]) : null,
+        pick.description ? el('p', { class: 'reason' }, [pick.description]) : null,
+        buy ? el('p', { class: 'pick-meta' }, [buy])
+          : waiting ? el('p', { class: 'pick-meta' }, ['Looking up tasting notes and typical prices...']) : null,
+        el('div', { class: 'result-actions' }, [
+          button('icon-btn', '\u2191', () => movePick(pick.id, -1), { 'aria-label': 'Move up', disabled: i === 0 }),
+          button('icon-btn', '\u2193', () => movePick(pick.id, 1), { 'aria-label': 'Move down', disabled: i === picks.length - 1 }),
+          button('icon-btn', 'Copy name', () => copyText(nameWithVintage(pick.wine, pick.vintage))),
+          button('icon-btn', 'Remove', () => removePick(pick.id))
+        ])
+      ]));
+    });
+    const backLabel = ui.step === 3 && (results || run || lastError) ? 'Back to your pairing'
+      : ui.step >= 2 && hasList() ? 'Back to your meal' : 'Back to scanning';
+    box.append(button('btn-ghost', backLabel, closePicks));
+  }
+
+  function movePick(id, dir) {
+    const from = picks.findIndex((p) => p.id === id);
+    const to = from + dir;
+    if (from === -1 || to < 0 || to >= picks.length) return;
+    const moved = picks.splice(from, 1)[0];
+    picks.splice(to, 0, moved);
+    storePicks();
+    renderStep3();
+    const card = dom.results.querySelectorAll('.history-item')[to];
+    if (card) {
+      const same = card.querySelector('[aria-label="' + (dir < 0 ? 'Move up' : 'Move down') + '"]');
+      const other = card.querySelector('[aria-label="' + (dir < 0 ? 'Move down' : 'Move up') + '"]');
+      (same && !same.disabled ? same : other).focus();
+    }
+  }
+
+  // Removes a saved pick and offers Undo in a toast. Returns where it was in the list, or -1.
+  function forgetPick(id) {
+    const at = picks.findIndex((p) => p.id === id);
+    if (at === -1) return -1;
+    const removed = picks.splice(at, 1)[0];
+    storePicks();
+    toast('Pick removed', {
+      label: 'Undo',
+      run: () => {
+        if (picks.some((p) => p.id === removed.id)) return;
+        picks.splice(Math.min(at, picks.length), 0, removed);
+        storePicks();
+        if (ui.picksOpen) refreshPicks(); else syncSaveButtons();
+      }
+    });
+    return at;
+  }
+
+  function removePick(id) {
+    const at = forgetPick(id);
+    if (at === -1) return;
+    renderStep3();
+    const cards = dom.results.querySelectorAll('.history-item');
+    if (cards.length) cards[Math.min(at, cards.length - 1)].querySelector('.result-actions button:last-child').focus();
+    else focusNode(dom.results.querySelector('h2'));
+  }
+
+  // Redraws the open My picks view after a change that did not come from a tap inside it, keeping keyboard focus.
+  function refreshPicks() {
+    const index = (list, node) => Array.prototype.indexOf.call(list, node);
+    const active = document.activeElement;
+    const card = active && active.closest ? active.closest('.history-item') : null;
+    const pos = card && dom.results.contains(card)
+      ? { card: index(dom.results.querySelectorAll('.history-item'), card), btn: index(card.querySelectorAll('button'), active) } : null;
+    renderStep3();
+    if (!pos) return;
+    const nextCard = dom.results.querySelectorAll('.history-item')[pos.card];
+    const nextBtn = nextCard ? nextCard.querySelectorAll('button')[pos.btn] : null;
+    if (nextBtn && !nextBtn.disabled) nextBtn.focus();
+  }
+
+  /* ------------------------------------------------------------------ chips and toggles */
+
+  function syncPressed(container, isOn) {
+    Array.prototype.forEach.call(container.querySelectorAll('button[data-val]'), (btn) => {
+      const on = !!isOn(btn.dataset.val);
+      btn.classList.toggle('selected', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function syncForm() {
+    syncPressed(dom.prefChips, (val) => form.prefs.has(val));
+    syncPressed(dom.budgetChips, (val) => val === form.budget);
+    syncPressed(dom.verbosity, (val) => val === form.verbosity);
+  }
+
+  function wireForm() {
+    Array.prototype.forEach.call(dom.budgetChips.querySelectorAll('button[data-val]'), (chip) => {
+      chip.textContent = budgetLabel(chip.dataset.val, money);
+    });
+    const onPick = (container, handler) => container.addEventListener('click', (e) => {
+      const btn = e.target.closest ? e.target.closest('button[data-val]') : null;
+      if (!btn || !container.contains(btn)) return;
+      handler(btn.dataset.val);
+      syncForm();
+      persist();
+    });
+    onPick(dom.prefChips, (val) => { if (form.prefs.has(val)) form.prefs.delete(val); else form.prefs.add(val); });
+    onPick(dom.budgetChips, (val) => { form.budget = val === form.budget ? 'any' : val; });
+    onPick(dom.verbosity, (val) => { form.verbosity = val === 'brief' ? 'brief' : 'full'; });
+
+    dom.dish.setAttribute('maxlength', '300');
+    dom.dish.setAttribute('enterkeyhint', 'go');
+    dom.dish.addEventListener('input', persistSoon);
+    dom.dish.addEventListener('keydown', (e) => {
+      // Enter (the keyboard's Go key) starts the pairing; Shift+Enter still makes a new line.
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      dom.toStep3.click();
+    });
+  }
+
+  /* ------------------------------------------------------------------ keeping state across reloads */
+
+  function snapshot() {
+    return {
+      v: 1,
+      step: ui.step,
+      picksOpen: ui.picksOpen,
+      dish: String(dom.dish.value || '').slice(0, 300),
+      prefs: Array.from(form.prefs),
+      budget: form.budget,
+      verbosity: form.verbosity,
+      photoCount: photos.length,                  // a number only: photos themselves are never stored
+      read: read && read.status === 'done'
+        ? { id: read.id, wines: read.wines, truncated: read.truncated, pagesRead: read.pagesRead } : null,
+      results: results
+        ? { key: results.key, readId: results.readId, dish: results.dish, recommendations: results.recommendations, note: results.note } : null
+    };
+  }
+
+  let persistTimer = 0;
+  function persist() {
+    clearTimeout(persistTimer);
+    persistTimer = 0;
+    try { writeStore('sessionStorage', SESSION_KEY, JSON.stringify(snapshot())); } catch (err) { /* state stays in memory */ }
+  }
+  function persistSoon() {
+    if (!persistTimer) persistTimer = setTimeout(persist, 400);
+  }
+
+  function restore(data) {
+    if (!data || typeof data !== 'object' || data.v !== 1) return false;
+    dom.dish.value = typeof data.dish === 'string' ? data.dish.slice(0, 300) : '';
+    const knownPrefs = Array.prototype.map.call(dom.prefChips.querySelectorAll('button[data-val]'), (b) => b.dataset.val);
+    (Array.isArray(data.prefs) ? data.prefs : []).forEach((val) => { if (knownPrefs.indexOf(val) !== -1) form.prefs.add(val); });
+    if (['any', 'low', 'mid', 'high'].indexOf(data.budget) !== -1) form.budget = data.budget;
+    form.verbosity = data.verbosity === 'brief' ? 'brief' : 'full';
+
+    if (data.read && typeof data.read === 'object') {
+      const wines = cleanWines(data.read.wines);
+      if (wines.length) {
+        read = { id: str(data.read.id, 60) || newId('r'), status: 'done', ctl: null, stage: 'reading', winesSoFar: wines.length,
+          wines: wines, truncated: !!data.read.truncated, pagesRead: Math.max(0, Math.floor(Number(data.read.pagesRead)) || 0),
+          error: null, promise: null };
+      }
+    }
+    if (read && data.results && typeof data.results === 'object' && data.results.readId === read.id) {
+      const recs = cleanRecs(data.results.recommendations);
+      if (recs.length) {
+        results = { key: str(data.results.key, 4000), readId: read.id, dish: str(data.results.dish, 300),
+          recommendations: recs, note: str(data.results.note, 600) };
+      }
+    }
+    let step = data.step === 2 || data.step === 3 ? data.step : 1;
+    if (step === 3 && !results) step = 2;
+    if (step === 2 && !read) step = 1;
+    ui.step = step;
+    ui.picksOpen = data.picksOpen === true;
+    if (Number(data.photoCount) > 0 && !read) {
+      toast('The page reloaded, so your photos need adding again.');
+    }
+    return true;
+  }
+
+  /* ------------------------------------------------------------------ ambient glow */
+
+  // A soft glow that follows the finger or pointer, then settles and stops. It never animates while idle, while the
+  // tab is hidden, or when the viewer prefers reduced motion, and never runs more than one animation loop.
+  function initGlow() {
+    const glow = $('ambientGlow');
+    if (!glow || !window.requestAnimationFrame) return;
+    const mq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    let raf = 0, skip = false;
+    let targetX = window.innerWidth / 2, targetY = window.innerHeight * 0.3;
+    let curX = targetX, curY = targetY;
+    // A second, wider halo trails behind the first, which gives the background some depth as you move.
+    let haloX = window.innerWidth * 0.72, haloY = window.innerHeight * 0.64;   // matches the CSS resting place
+    let pulseTimer = 0;
+
+    const calm = () => !!(mq && mq.matches);
+    const shouldRun = () => !document.hidden && !calm();
+    const near = (a, b) => Math.abs(a - b) < 0.5;
+    const settled = () => near(targetX, curX) && near(targetY, curY) && near(targetX, haloX) && near(targetY, haloY);
+    const paint = () => {
+      glow.style.setProperty('--gx', curX.toFixed(1) + 'px'); glow.style.setProperty('--gy', curY.toFixed(1) + 'px');
+      glow.style.setProperty('--hx', haloX.toFixed(1) + 'px'); glow.style.setProperty('--hy', haloY.toFixed(1) + 'px');
+    };
+    // A tap makes the glow swell for a moment (a CSS transition; one timer, no loop).
+    function pulse() {
+      if (calm()) return;
+      glow.classList.add('is-pulse');
+      window.clearTimeout(pulseTimer);
+      pulseTimer = window.setTimeout(() => glow.classList.remove('is-pulse'), 480);
+    }
+
+    function tick() {
+      raf = 0;
+      skip = !skip;
+      if (!skip) {                                // paint every other frame: plenty for a slow glow
+        curX += (targetX - curX) * 0.11;
+        curY += (targetY - curY) * 0.11;
+        haloX += (targetX - haloX) * 0.06;
+        haloY += (targetY - haloY) * 0.06;
+        paint();
+      }
+      if (!settled()) schedule();                 // at rest the loop stops: an idle page costs nothing
+    }
+    function schedule() {
+      if (!raf && shouldRun()) raf = window.requestAnimationFrame(tick);
+    }
+    function sync() {
+      if (shouldRun()) { if (!settled()) schedule(); return; }
+      if (raf) { window.cancelAnimationFrame(raf); raf = 0; }
+      if (calm()) { glow.style.setProperty('--gx', '50%'); glow.style.setProperty('--gy', '30%'); }   // a still glow, no movement
+    }
+    function moveTo(x, y) { targetX = x; targetY = y; schedule(); }
+
+    document.addEventListener('mousemove', (e) => moveTo(e.clientX, e.clientY), { passive: true });
+    document.addEventListener('touchmove', (e) => {
+      if (e.touches && e.touches[0]) moveTo(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    document.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches[0]) { moveTo(e.touches[0].clientX, e.touches[0].clientY); pulse(); }
+    }, { passive: true });
+    document.addEventListener('mousedown', (e) => { moveTo(e.clientX, e.clientY); pulse(); }, { passive: true });
+    document.addEventListener('visibilitychange', sync);
+    if (mq) {
+      if (mq.addEventListener) mq.addEventListener('change', sync);
+      else if (mq.addListener) mq.addListener(sync);
+    }
+    sync();
+  }
+
+  /* ------------------------------------------------------------------ boot */
+
+  let started = false;
+
+  function start(hotData) {
+    if (started) return;
+    started = true;
+
+    loadPicks();
+    wireForm();
+    wireCapture();
+
+    // In-progress state: the host's hot-reload data when there is some, otherwise this tab's session storage.
+    let restored = false;
+    try { restored = restore(hotData); } catch (err) { restored = false; }
+    if (!restored) {
+      try { restore(JSON.parse(readStore('sessionStorage', SESSION_KEY) || 'null')); } catch (err) { /* start fresh */ }
+    }
+
+    if (dom.tipLink) {
+      if (TIP_URL) { dom.tipLink.href = TIP_URL; dom.tipLink.hidden = false; }
+      else dom.tipLink.hidden = true;
+    }
+
+    stepDots.forEach((dot) => dot.addEventListener('click', () => onStepClick(Number(dot.dataset.step))));
+    dom.picksLink.addEventListener('click', openPicks);
+    dom.toStep2.addEventListener('click', () => {
+      if (!photos.length || pendingAdds) return;
+      startRead();                               // begin reading the list while the viewer types the dish
+      goToStep(2);
+    });
+    dom.backTo1.addEventListener('click', () => goToStep(1));
+    dom.toStep3.addEventListener('click', () => { runPairing(); });
+
+    window.addEventListener('pagehide', persist);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) persist(); });
+    window.addEventListener('storage', (e) => {
+      if (e.key !== PICKS_KEY) return;           // picks changed in another tab
+      if (e.newValue == null) picks = []; else loadPicks();
+      syncPicksCount();
+      if (ui.picksOpen) refreshPicks(); else syncSaveButtons();
+    });
+
+    syncForm();
+    syncPicksCount();
+    renderPhotos();
+    renderReadStatus();
+    syncChrome();
+    if (ui.picksOpen || ui.step === 3) renderStep3();
+
+    initGlow();
+    checkAI();
+  }
+
+  const hot = window.claude && window.claude.hot;
+  try { if (hot && typeof hot.snapshot === 'function') hot.snapshot(snapshot); } catch (err) { /* no hot reload here */ }
+  if (hot && typeof hot.ready === 'function') {
+    try { hot.ready((data) => start(data || hot.data || {})); } catch (err) { start({}); }
+    setTimeout(() => start(hot.data || {}), 1500);   // never leave the page dead if the host does not answer
+  } else {
+    start((hot && hot.data) || {});
+  }
+})();
