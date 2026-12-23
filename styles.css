@@ -968,6 +968,8 @@ details[open] > summary::after{ transform: translateY(2px) rotate(-135deg); }
 /* ---------- Own-key card and status (standalone website only; hidden inside Claude) ---------- */
 .key-card form{ display: flex; flex-direction: column; gap: var(--s-3); margin-top: var(--s-4); }
 .key-card .key-help{ margin-top: var(--s-3); }
+/* While the key card is showing, the step's main button stays in its place instead of riding the bottom edge */
+.key-card:not([hidden]) ~ .card .step-body > .btn-primary{ position: static; box-shadow: none; }
 .key-card input[type="password"],
 .key-card select{
   display: block;
