@@ -1449,11 +1449,42 @@ const COFFEE_URL = "";
 
     const calm = () => !!(mq && mq.matches);
     const shouldRun = () => !document.hidden && !calm();
+
+    // Wine-themed parallax: three depths of line drawings (grapes, glasses, bottles, vine leaves, corks,
+    // corkscrews) behind the page. Nearer layers shift further as the finger or pointer moves and as the
+    // page scrolls. Fixed positions, so the page looks the same on every visit.
+    // [layer, shape, left %, top vh, size rem, turn deg]
+    const MOTIFS = [
+      ['far', 'grapes', 6, 7, 3.2, -14], ['far', 'leaf', 76, 15, 2.8, 22], ['far', 'glass', 34, 43, 3, 10],
+      ['far', 'cork', 84, 63, 2.2, -30], ['far', 'bottle', 12, 86, 3.6, 16], ['far', 'corkscrew', 58, 112, 3, -8],
+      ['far', 'grapes', 82, 138, 3.2, 12], ['far', 'leaf', 20, 160, 2.8, -20], ['far', 'glass', 50, 186, 3, -12],
+      ['mid', 'bottle', 86, 3, 5, 14], ['mid', 'glass', 3, 30, 4.6, -10], ['mid', 'corkscrew', 68, 49, 4.2, 24],
+      ['mid', 'grapes', 16, 71, 4.8, 8], ['mid', 'leaf', 88, 96, 4.4, -18], ['mid', 'cork', 8, 124, 3.4, 30],
+      ['mid', 'glass', 74, 150, 4.6, 12], ['mid', 'bottle', 30, 178, 5, -16],
+      ['near', 'leaf', 60, 21, 7, -24], ['near', 'grapes', 90, 41, 7.5, 16], ['near', 'glass', -3, 57, 8, 12],
+      ['near', 'bottle', 78, 117, 9, -12], ['near', 'corkscrew', 5, 149, 7, 20], ['near', 'grapes', 52, 196, 7.5, -10],
+    ];
+    const layers = {};
+    ['far', 'mid', 'near'].forEach((name) => {
+      layers[name] = el('div', { class: 'parallax ' + name });
+      glow.append(layers[name]);
+    });
+    MOTIFS.forEach(([layer, shape, left, top, size, turn]) => {
+      const m = el('i', { class: 'motif ' + shape });
+      m.style.left = left + '%';
+      m.style.top = top + 'vh';
+      m.style.setProperty('--size', size + 'rem');
+      m.style.setProperty('--turn', turn + 'deg');
+      layers[layer].append(m);
+    });
     const near = (a, b) => Math.abs(a - b) < 0.5;
     const settled = () => near(targetX, curX) && near(targetY, curY) && near(targetX, haloX) && near(targetY, haloY);
     const paint = () => {
       glow.style.setProperty('--gx', curX.toFixed(1) + 'px'); glow.style.setProperty('--gy', curY.toFixed(1) + 'px');
       glow.style.setProperty('--hx', haloX.toFixed(1) + 'px'); glow.style.setProperty('--hy', haloY.toFixed(1) + 'px');
+      // -1..1 from the middle of the screen; the layers move against the pointer, which reads as depth
+      glow.style.setProperty('--px', (-(curX / Math.max(1, window.innerWidth) - 0.5) * 2).toFixed(3));
+      glow.style.setProperty('--py', (-(curY / Math.max(1, window.innerHeight) - 0.3) * 2).toFixed(3));
     };
     // A tap makes the glow swell for a moment (a CSS transition; one timer, no loop).
     function pulse() {
@@ -1481,7 +1512,10 @@ const COFFEE_URL = "";
     function sync() {
       if (shouldRun()) { if (!settled()) schedule(); return; }
       if (raf) { window.cancelAnimationFrame(raf); raf = 0; }
-      if (calm()) { glow.style.setProperty('--gx', '50%'); glow.style.setProperty('--gy', '30%'); }   // a still glow, no movement
+      if (calm()) {                                // a still background, no movement
+        glow.style.setProperty('--gx', '50%'); glow.style.setProperty('--gy', '30%');
+        glow.style.setProperty('--px', '0'); glow.style.setProperty('--py', '0'); glow.style.setProperty('--sy', '0px');
+      }
     }
     function moveTo(x, y) { targetX = x; targetY = y; schedule(); }
 
@@ -1493,6 +1527,15 @@ const COFFEE_URL = "";
       if (e.touches && e.touches[0]) { moveTo(e.touches[0].clientX, e.touches[0].clientY); pulse(); }
     }, { passive: true });
     document.addEventListener('mousedown', (e) => { moveTo(e.clientX, e.clientY); pulse(); }, { passive: true });
+    let scrollRaf = 0;
+    window.addEventListener('scroll', () => {
+      if (scrollRaf || calm()) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = 0;
+        glow.style.setProperty('--sy', Math.round(window.scrollY || 0) + 'px');
+      });
+    }, { passive: true });
+
     document.addEventListener('visibilitychange', sync);
     if (mq) {
       if (mq.addEventListener) mq.addEventListener('change', sync);
