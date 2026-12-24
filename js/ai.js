@@ -446,6 +446,14 @@
     return RE_HALF_SIZE.test(headings) && !RE_GLASS_SIZE.test(headings);
   }
 
+  // "Rioja Reserva 2020" with the vintage 2020 beside it: the year is kept once, in its own field.
+  function withoutYear(name, vintage) {
+    var year = /^\d{4}$/.test(vintage) ? vintage : (vintage === 'NV' ? 'n\\.?v\\.?' : '');
+    if (!year) return name;
+    var bare = name.replace(new RegExp('^' + year + '[\\s,]+', 'i'), '').replace(new RegExp('[\\s,(]+' + year + '\\)?$', 'i'), '');
+    return /\p{L}.*\p{L}/u.test(bare) ? bare : name;
+  }
+
   function parseWineReply(text, currencyHint) {
     var scan = scanObjects(text), wines = [], halves = halvesNotGlasses(scan.rest);
     scan.rest = scan.rest.replace(RE_HEADINGS, '');
@@ -453,7 +461,7 @@
       var o = scan.objects[i];
       if (halves && o && o.g) { o = Object.assign({}, o, { h: o.h || o.g }); delete o.g; }
       var w = toWine(o, currencyHint);
-      if (w) wines.push(w);
+      if (w) { w.name = withoutYear(w.name, w.vintage); wines.push(w); }
     }
     var end = RE_END.exec(scan.rest);
     return {
@@ -575,8 +583,8 @@
   ).split('|');
   var sayIndex = null;
 
-  // The guide for the longest (then first) listed term in a wine's name, as "Sancerre: sahn-SAIR", or ''.
-  function sayFor(name) {
+  // The longest (then first) listed term in a wine's name: { key: 'sancerre', text: 'Sancerre', guide: 'sahn-SAIR' }, or null.
+  function termIn(name) {
     if (!sayIndex) {
       sayIndex = Object.create(null);
       SAY.forEach(function (row) { var at = row.indexOf('='); sayIndex[row.slice(0, at)] = row.slice(at + 1); });
@@ -588,11 +596,16 @@
     }
     for (var size = Math.min(5, words.length); size > 0; size--) {
       for (var i = 0; i + size <= words.length; i++) {
-        var part = words.slice(i, i + size), guide = sayIndex[part.map(function (w) { return w.key; }).join(' ')];
-        if (guide) return text.slice(part[0].from, part[size - 1].to) + ': ' + guide;
+        var part = words.slice(i, i + size), term = part.map(function (w) { return w.key; }).join(' ');
+        if (sayIndex[term]) return { key: term, text: text.slice(part[0].from, part[size - 1].to), guide: sayIndex[term] };
       }
     }
-    return '';
+    return null;
+  }
+
+  function sayFor(name) {
+    var term = termIn(name);
+    return term ? term.text + ': ' + term.guide : '';
   }
 
   // Parsed picks + the numbered wines Claude was shown -> Recommendation[] (0 to 3).
@@ -1297,7 +1310,10 @@
       var top = Math.max.apply(null, prices);
       if (prices.some(function (p) { return p < top; })) out = out.filter(function (w) { return price(w) !== top; });
     }
-    return out;
+    // Variety: not another wine of the same grape or place as a pick that stays on screen, while enough others remain.
+    var shown = keep.map(function (k) { return termIn(k.wine); }).filter(Boolean).map(function (t) { return t.key; });
+    var others = out.filter(function (w) { var t = termIn(w.name); return !t || shown.indexOf(t.key) === -1; });
+    return others.length >= 3 ? others : out;
   }
 
   /* ------------------------------------------------------------------------------------------------

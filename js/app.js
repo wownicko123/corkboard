@@ -2391,8 +2391,6 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     const wantsSample = !!boot && boot.wantsSample() && !early.length;
     if (early.length || cameraLost || wantsSample) { ui.step = 1; ui.picksOpen = false; }
 
-    offeringList = !!loadList() && !read;        // loadList also clears out an expired list
-
     if (dom.tipLink) {
       if (TIP_URL) { dom.tipLink.href = TIP_URL; dom.tipLink.hidden = false; }
       else dom.tipLink.hidden = true;
@@ -2424,6 +2422,11 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
 
     startHistory();
     if (early.length || cameraLost || wantsSample) { ui.step = 1; ui.picksOpen = false; }
+    // Opened on the scan step the photos are gone, so a list this tab had read would sit there unseen: offer it instead,
+    // as on a fresh visit.
+    const kept = loadList();                     // also clears out an expired list
+    if (kept && read && ui.step === 1 && Number(kept.read.readAt) === read.readAt) { read = null; results = null; }
+    offeringList = !!kept && !read;
     syncForm();
     syncPicksCount();
     renderPhotos();
