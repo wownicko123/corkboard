@@ -30,6 +30,7 @@ const TASKS = [
   { name: "pair", opening: "You are Corkboard's resident sommelier", marker: '"role":"safe"', images: false, maxTokens: 1200 },
   { name: "enrich", opening: "You are a concise wine reference", marker: '"whereToBuy"', images: false, maxTokens: 500 },
 ];
+const PAIR_THINK_MAX_TOKENS = 3000;    // room for thinking as well as the answer, only when a pairing asks to think
 const MAX_PROMPT_CHARS = 30000;
 const MAX_IMAGES = 8;
 const MAX_IMAGE_CHARS = 2_400_000;      // base64 characters per image (about 1.8 MB)
@@ -37,18 +38,26 @@ const MAX_BODY_CHARS = 5_800_000;       // Netlify's own limit is 6 MB
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 const memory = new Map();               // used only if Blobs cannot be reached
+// Counts one use against a cap. Also says how many uses remain afterwards, so no second read is needed.
 async function take(store, key, limit) {
   try {
     const used = Number((await store.get(key)) || 0);
-    if (used >= limit) return false;
+    if (used >= limit) return { ok: false, left: 0 };
     await store.set(key, String(used + 1));
-    return true;
+    return { ok: true, left: Math.max(0, limit - used - 1) };
   } catch {
     const used = memory.get(key) || 0;
-    if (used >= limit) return false;
+    if (used >= limit) return { ok: false, left: 0 };
     memory.set(key, used + 1);
-    return true;
+    return { ok: true, left: Math.max(0, limit - used - 1) };
   }
+}
+
+// How many uses remain under a cap, without counting one.
+async function peek(store, key, limit) {
+  let used;
+  try { used = Number((await store.get(key)) || 0); } catch { used = memory.get(key) || 0; }
+  return Math.max(0, limit - used);
 }
 
 function corsHeaders(origin) {
@@ -101,26 +110,54 @@ export function createHandler(deps = {}) {
     const visitor = createHash("sha256").update(`${day}|${address}|corkboard`).digest("hex").slice(0, 24);
     const cap = limits();
     const store = openStore();
-    const refuse = (scope) => json({ error: "daily_limit", scope }, 429);
-    if (!(await take(store, `${day}/site/calls`, cap.callsPerDay))) return refuse("site");
-    if (!(await take(store, `${day}/v/${visitor}/calls`, cap.callsPerVisitor))) return refuse("visitor");
+    const keys = {
+      siteCalls: [`${day}/site/calls`, cap.callsPerDay],
+      visitorCalls: [`${day}/v/${visitor}/calls`, cap.callsPerVisitor],
+      visitorReads: [`${day}/v/${visitor}/reads`, cap.readsPerVisitor],
+      siteReads: [`${day}/site/reads`, cap.readsPerDay],
+    };
+    // What this visitor can still do today: the smaller of their own allowance and the site's.
+    // A read is also a call, so reads can never exceed calls. Counters already taken are not read again.
+    const remaining = async (known) => {
+      const [sc, vc, vr, sr] = await Promise.all(Object.entries(keys).map(([name, [key, limit]]) => known[name] ?? peek(store, key, limit)));
+      const calls = Math.min(sc, vc);
+      return { reads: Math.min(vr, sr, calls), calls };
+    };
+    const known = {};
+    const count = async (name) => {
+      const result = await take(store, ...keys[name]);
+      known[name] = result.left;
+      return result.ok;
+    };
+    const refuse = async (scope) => json({ error: "daily_limit", scope, left: await remaining(known) }, 429);
+    if (!(await count("siteCalls"))) return refuse("site");
+    if (!(await count("visitorCalls"))) return refuse("visitor");
     if (task.images) {
-      if (!(await take(store, `${day}/v/${visitor}/reads`, cap.readsPerVisitor))) return refuse("visitor");
-      if (!(await take(store, `${day}/site/reads`, cap.readsPerDay))) return refuse("site");
+      if (!(await count("visitorReads"))) return refuse("visitor");
+      if (!(await count("siteReads"))) return refuse("site");
     }
+    const left = await remaining(known);
 
     const content = images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.media_type, data: image.data } }));
     content.push({ type: "text", text: prompt });
     try {
       // Claude Haiku 5.5 thinks by default and thinking counts toward max_tokens. These tasks are short and fixed,
-      // so thinking is turned off to keep each answer inside its cap and the cost low.
+      // so thinking is turned off to keep each answer inside its cap and the cost low. The one exception is a pairing
+      // that asks to think: low effort, with a larger cap.
       const modelId = model();
       const params = { model: modelId, max_tokens: task.maxTokens, messages: [{ role: "user", content }] };
-      if (/^claude-haiku-5-5/.test(modelId)) params.thinking = { type: "disabled" };
+      if (/^claude-haiku-5-5/.test(modelId)) {
+        if (body.think === true && task.name === "pair") {
+          params.output_config = { effort: "low" };
+          params.max_tokens = PAIR_THINK_MAX_TOKENS;
+        } else {
+          params.thinking = { type: "disabled" };
+        }
+      }
       const message = await makeClient().messages.create(params);
       const text = (message.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
       if (message.stop_reason === "refusal") return json({ error: "refused" }, 422);
-      return json({ text, truncated: message.stop_reason === "max_tokens", task: task.name });
+      return json({ text, truncated: message.stop_reason === "max_tokens", task: task.name, left });
     } catch (e) {
       const status = Number(e?.status) || 0;
       console.error("claude call failed", status, String(e?.message || e).slice(0, 300));
