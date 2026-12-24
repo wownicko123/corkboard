@@ -92,6 +92,10 @@ folder `/ (root)` -> Save. The site appears at `https://<your-username>.github.i
 ## What else it does
 
 - **Sensible labels.** Whenever both prices can be read, the Best Value costs no more than the Safe Bet.
+- **Show the waiter.** One tap fills the screen with the wine's name, vintage, price and where it is on the list.
+- **They've run out of it.** Swaps in another wine for the same role and keeps the missing one out of every later pick.
+- **How to say it.** A built-in list of about 220 grapes, regions and producers; the AI is not asked.
+- **Prices by size.** Glass, half bottle and magnum prices are kept apart from the price of a bottle.
 - **Share** a pick or the whole set from the results or from My picks.
 - **Backup and restore** of saved picks as a file, from My picks.
 

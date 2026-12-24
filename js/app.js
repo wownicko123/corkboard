@@ -445,6 +445,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     cancelRun();
     dropRead();
     lastError = null;
+    if (photos.length) dropCameraNote();
     renderPhotos();
     renderReadStatus();
     persist();
@@ -570,6 +571,53 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     });
 
     if (dom.sampleBtn) dom.sampleBtn.addEventListener('click', addSample);
+  }
+
+  /* ------------------------------------------------------------------ the camera can close the page */
+
+  // Phones short of memory drop the tab while the camera app is open, and it then reloads with no photo. A note that the
+  // camera was opened is cleared by any sign that the page lived on; finding it at start means it did not.
+  const CAMERA_KEY = 'corkboard_camera';
+  const CAMERA_TTL = 10 * 60 * 1000;
+  let cameraNote = null;
+
+  function watchCamera() {
+    const input = dom.cameraInput;
+    if (!input) return;
+    const alive = () => dropStore('sessionStorage', CAMERA_KEY);
+    input.addEventListener('click', (e) => {          // after the listener that stops a fourth photo
+      if (e.defaultPrevented) return;
+      persist();                                      // the dish and preferences, in case this page goes
+      writeStore('sessionStorage', CAMERA_KEY, String(Date.now()));
+    });
+    input.addEventListener('change', alive);
+    input.addEventListener('cancel', alive);
+    ['focus', 'pageshow', 'pagehide'].forEach((type) => window.addEventListener(type, alive));
+    ['pointerdown', 'keydown'].forEach((type) => document.addEventListener(type, alive, true));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) alive(); });
+  }
+
+  // True once, when this start follows a page that went while the camera was open.
+  function cameraClosedPage() {
+    const opened = Number(readStore('sessionStorage', CAMERA_KEY));
+    dropStore('sessionStorage', CAMERA_KEY);
+    return opened > 0 && Date.now() - opened >= 0 && Date.now() - opened < CAMERA_TTL;
+  }
+
+  function showCameraNote() {
+    if (!dom.captureArea) return;
+    cameraNote = el('div', { class: 'notice notice-warn camera-note', role: 'status' }, []);
+    dom.captureArea.before(cameraNote);
+    const note = cameraNote;                          // filled a moment later so that screen readers announce it
+    setTimeout(() => {
+      note.textContent = 'The page closed while the camera was open, so that photo was lost. Some phones do this when '
+        + 'they are short of memory. Take the picture with your phone\u2019s own camera app, then tap Choose photos.';
+    }, 100);
+  }
+
+  function dropCameraNote() {
+    if (cameraNote) cameraNote.remove();
+    cameraNote = null;
   }
 
   /* ------------------------------------------------------------------ sample list */
@@ -707,6 +755,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     if (dom.picksLink) {
       if (ui.picksOpen) dom.picksLink.setAttribute('aria-current', 'true'); else dom.picksLink.removeAttribute('aria-current');
     }
+    syncHistory();
   }
 
   function focusNode(node) {
@@ -772,6 +821,105 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     goToStep(back);
   }
 
+  /* ------------------------------------------------------------------ the Back button (public website and installed app) */
+
+  // History mirrors the way back: scan, meal, results, with My picks on top of whichever it was opened from. Each entry
+  // carries { cork: depth, screen }. Every change of screen goes through syncChrome(), which calls syncHistory().
+  let historyOn = false;
+  let historyMoving = 0;          // set while our own history.go() is on its way
+
+  function syncHistory() {
+    if (!historyOn || historyMoving) return;
+    const path = [1];
+    for (let n = 2; n <= ui.step; n++) path.push(n);
+    if (ui.picksOpen) path.push('picks');
+    const want = path.length - 1;
+    const entry = (i) => ({ cork: i, screen: path[i] });
+    try {
+      let at = history.state && typeof history.state.cork === 'number' ? history.state.cork : -1;
+      if (at < 0) { history.replaceState(entry(0), ''); at = 0; }
+      if (at > want) {                       // an in-page way back: drop the entries, never add one
+        historyMoving = setTimeout(() => { historyMoving = 0; syncHistory(); }, 1000);
+        history.go(want - at);
+        return;
+      }
+      history.replaceState(entry(at), '');
+      for (let i = at + 1; i <= want; i++) history.pushState(entry(i), '');
+    } catch (err) { historyOn = false; }     // history is not available in this view
+  }
+
+  function onPopState(e) {
+    if (historyMoving) { clearTimeout(historyMoving); historyMoving = 0; syncHistory(); return; }
+    const to = e.state;
+    if (!to || typeof to.cork !== 'number') return;
+    if (isWaiterOpen()) { closeWaiter(); syncHistory(); return; }      // Back puts the waiter's card away, nothing else
+    showScreen(to.screen);
+  }
+
+  function showScreen(screen) {
+    if (screen === 'picks') { openPicks(); return; }
+    // Leaving the loading screen does what its Stop button does.
+    if (!ui.picksOpen && run) { cancelRun(); if (read && read.status === 'busy') dropRead(); }
+    let n = screen === 3 || screen === 2 ? screen : 1;
+    if (n === 3 && !(run || lastError || results)) n = 2;
+    if (n === 2 && !hasList()) n = 1;
+    goToStep(n);
+  }
+
+  // Run once, before the first syncChrome(). After a reload the current entry is still there: never show a screen
+  // further in than it says, so a reload adds no entries.
+  function startHistory() {
+    if (!STANDALONE) return;
+    const at = history.state;
+    if (at && typeof at.cork === 'number') {
+      ui.picksOpen = at.screen === 'picks';
+      if (!ui.picksOpen) ui.step = Math.min(ui.step, Number(at.screen) || 1);
+    }
+    historyOn = true;
+    window.addEventListener('popstate', onPopState);
+  }
+
+  /* ------------------------------------------------------------------ locking the phone mid-request */
+
+  // A request often dies while the phone is locked or another app is in front. When one fails for lack of a connection
+  // ('failed' and worth retrying) and the page was hidden at any time while it ran, it is made once more on return.
+  const RETURN_SETTLE_MS = 1000;            // the radio needs a moment after unlocking
+
+  function retryAfterHidden(request, signal) {
+    let wasHidden = document.hidden;
+    const watch = () => { if (document.hidden) wasHidden = true; };
+    document.addEventListener('visibilitychange', watch);
+    const done = () => document.removeEventListener('visibilitychange', watch);
+    const attempt = () => new Promise((resolve) => resolve(request()));
+    return attempt().catch((err) => {
+      done();
+      if (!wasHidden || signal.aborted || !err || err.code !== 'failed' || !err.retryable) throw err;
+      return backInView(signal).then(attempt);
+    }).finally(done);
+  }
+
+  // Resolves shortly after the page is visible; rejects as cancelled if Stop is tapped first.
+  function backInView(signal) {
+    return new Promise((resolve, reject) => {
+      let timer = 0;
+      const end = (fn, value) => {
+        clearTimeout(timer);
+        document.removeEventListener('visibilitychange', look);
+        signal.removeEventListener('abort', stop);
+        fn(value);
+      };
+      const stop = () => end(reject, appError('cancelled', 'Stopped.', false));
+      const look = () => {
+        clearTimeout(timer);
+        if (!document.hidden) timer = setTimeout(() => end(resolve), RETURN_SETTLE_MS);
+      };
+      if (signal.aborted) { stop(); return; }
+      signal.addEventListener('abort', stop);
+      document.addEventListener('visibilitychange', look);
+      look();
+    });
+  }
+
   /* ------------------------------------------------------------------ reading the list (background) */
 
   function cleanWines(list) {
@@ -786,6 +934,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   }
 
   function dropRead() {
+    stopSwaps();
     const job = read;
     read = null;
     results = null;
@@ -813,7 +962,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     job.promise = Promise.resolve()
       .then(() => {
         if (!ai || typeof ai.extractWines !== 'function') throw missingAI();
-        return ai.extractWines(photos.map((p) => p.blob), { currencyHint: money.hint, signal: ctl.signal, onProgress: onProgress });
+        const blobs = photos.map((p) => p.blob);
+        return retryAfterHidden(() => ai.extractWines(blobs, { currencyHint: money.hint, signal: ctl.signal, onProgress: onProgress }), ctl.signal);
       })
       .then((res) => {
         const wines = cleanWines(res && res.wines);
@@ -894,7 +1044,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       .filter((r) => r && typeof r === 'object')
       .map((r) => ({
         wine: str(r.wine, 300), vintage: str(r.vintage, 30), price: str(r.price, 60), glassPrice: str(r.glassPrice, 60),
-        profile: str(r.profile, 40), reason: str(r.reason, 1200), serve: str(r.serve, 300)
+        profile: str(r.profile, 40), reason: str(r.reason, 1200), serve: str(r.serve, 300),
+        say: str(r.say, 120), replaces: str(r.replaces, 300)
       }))
       .filter((r) => r.wine)
       .slice(0, 3);
@@ -987,14 +1138,10 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     try {
       const ai = window.CorkAI;
       if (!ai || typeof ai.recommend !== 'function') throw missingAI();
-      res = await ai.recommend({
-        wines: list.wines.map((w) => Object.assign({}, w)),
-        meal: inputs.dish,                        // '' when the dish box is empty: the AI layer handles "no dish"
-        prefs: inputs.prefs,
-        budget: budgetPhrase(inputs.budget, money),
-        verbosity: inputs.verbosity,
-        currencyHint: money.hint
-      }, { signal: ctl.signal, onProgress: () => { if (run === job) paintLoadingText(); } });
+      stopSwaps();
+      const request = requestFor(list, inputs, list.ranOut);
+      const onProgress = () => { if (run === job) paintLoadingText(); };
+      res = await retryAfterHidden(() => ai.recommend(request, { signal: ctl.signal, onProgress: onProgress }), ctl.signal);
     } catch (err) {
       if (run !== job) return;
       run = null;
@@ -1006,7 +1153,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     }
     if (run !== job) return;
     run = null;
-    const recs = cleanRecs(res && res.recommendations);
+    const recs = cleanRecs(res && res.recommendations).filter((r) => !isOut(list, r.wine, r.vintage));
     if (!recs.length) {
       lastError = { message: 'Nothing on this list fitted that dish. Change the dish or loosen a preference, then try again.', retryable: true, backTo: 2 };
     } else {
@@ -1051,10 +1198,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   }
 
   function regionFor(rec) {
-    const wines = read ? read.wines : [];
-    const sameName = wines.filter((w) => w.name === rec.wine);
-    const hit = sameName.find((w) => w.vintage === rec.vintage) || sameName[0]
-      || wines.find((w) => w.name.toLowerCase() === rec.wine.toLowerCase());
+    const hit = wineFor(rec);
     return hit ? hit.region : '';
   }
 
@@ -1074,57 +1218,21 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     }
     if (results.note) box.append(el('p', { class: 'notice' }, [results.note]));
 
-    const dish = results.dish;
-    results.recommendations.forEach((rec) => {
-      const meta = [rec.vintage, regionFor(rec)].filter(Boolean).join(' \u00b7 ');
-      const price = el('p', { class: 'price' }, []);
-      if (rec.price) {
-        price.append(rec.price);
-        if (rec.glassPrice) price.append(' ', el('span', { class: 'glass-price' }, [rec.glassPrice + ' by the glass']));
-      } else if (rec.glassPrice) {
-        price.append(rec.glassPrice + ' by the glass');
-      } else {
-        price.classList.add('is-missing');
-        price.append('Price not listed');
-      }
-
-      const save = button('btn-save', 'Remember this pick', () => toggleSave(rec));
-      save._rec = rec;
-      syncSaveButton(save);
-
-      box.append(el('article', { class: 'result-card' }, [
-        el('div', { class: 'badge ' + badgeClass(rec.profile) }, [rec.profile || 'Pick']),
-        el('div', { class: 'pick-head' }, [
-          el('h3', null, [rec.wine]),
-          shareButton(rec.wine, () => shareText(withDish(dish, recLine(rec)), 'Pick copied.'))
-        ]),
-        meta ? el('p', { class: 'wine-meta' }, [meta]) : null,
-        price,
-        el('p', { class: 'reason' }, [rec.reason]),
-        rec.serve ? el('p', { class: 'serve-tip' }, [rec.serve]) : null,
-        el('div', { class: 'result-actions' }, [
-          save,
-          button('icon-btn', 'Copy name', () => copyText(nameWithVintage(rec.wine, rec.vintage)))
-        ])
-      ]));
-    });
+    results.recommendations.forEach((rec) => { box.append(resultCard(rec)); });
 
     const shown = results;
     if (shown.recommendations.length > 1) {
       box.append(button('btn-ghost', 'Share these picks', () => shareText(
         [shown.dish ? 'Wine picks with ' + oneLine(shown.dish) + ':' : 'Wine picks from tonight\'s list:']
-          .concat(shown.recommendations.map(recLine)).join('\n'), 'Picks copied.')));
+          .concat(shown.recommendations.filter((r) => !isOut(list, r.wine, r.vintage)).map(recLine)).join('\n'), 'Picks copied.')));
     }
 
-    const rows = list.wines.map((w) => el('tr', null, [
-      el('td', null, [w.name]), el('td', null, [w.vintage]), el('td', null, [w.price]), el('td', null, [w.glassPrice])
-    ]));
     box.append(el('details', { class: 'list-details' }, [
       el('summary', null, ['See all ' + plural(list.wines.length, 'wine') + ' we read']),
       el('div', { class: 'list-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Wines read from the list' }, [
         el('table', { class: 'list-table' }, [
           el('thead', null, [el('tr', null, ['Wine', 'Vintage', 'Bottle', 'Glass'].map((t) => el('th', { scope: 'col' }, [t])))]),
-          el('tbody', null, rows)
+          el('tbody', null, list.wines.map((w) => wineRow(list, w)))
         ])
       ])
     ]));
@@ -1137,6 +1245,345 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     }
     box.append(button('btn-primary', 'Try a different dish', () => goToStep(2)));
     box.append(button('btn-ghost', 'Scan a different list', scanDifferentList));
+  }
+
+  /* ---- one result card ---- */
+
+  function sayLine(text) {
+    return text ? el('p', { class: 'say' }, ['Say ' + text]) : null;
+  }
+
+  function resultCard(rec) {
+    const list = read;
+    const state = swaps.get(rec);
+    const badge = el('div', { class: 'badge ' + badgeClass(rec.profile) }, [rec.profile || 'Pick']);
+    let card;
+    if (state && state.status === 'wait') {
+      card = el('article', { class: 'result-card is-swapping' }, [
+        badge,
+        el('p', { class: 'swap-wait', role: 'status' }, ['Finding another ' + roleOf(rec) + '...']),
+        el('p', { class: 'wine-meta' }, ['Instead of ' + rec.wine]),
+        el('div', { class: 'card-quiet' }, [button('link-btn', 'Stop', () => stopSwap(rec))])
+      ]);
+      card._rec = rec;
+      return card;
+    }
+
+    const gone = isOut(list, rec.wine, rec.vintage);
+    const meta = [rec.vintage, regionFor(rec)].filter(Boolean).join(' \u00b7 ');
+    const price = el('p', { class: 'price' }, []);
+    if (rec.price) {
+      price.append(rec.price);
+      if (rec.glassPrice) price.append(' ', el('span', { class: 'glass-price' }, [rec.glassPrice + ' by the glass']));
+    } else if (rec.glassPrice) {
+      price.append(rec.glassPrice + ' by the glass');
+    } else {
+      price.classList.add('is-missing');
+      price.append('Price not listed');
+    }
+
+    let note = null;
+    if (gone) {
+      note = 'Marked as run out.' + (state && state.message ? ' ' + state.message : '');
+    } else if (rec.replaces) {
+      note = 'Replaces ' + rec.replaces + ', which has run out.';
+    }
+
+    let actions;
+    if (gone) {
+      actions = [
+        state && state.status === 'none' ? null : button('btn-waiter', 'Find another', () => startSwap(rec)),
+        button('icon-btn', 'It is still available', () => putBack(rec.wine, rec.vintage))
+      ];
+    } else {
+      const save = button('btn-save', 'Remember this pick', () => toggleSave(rec));
+      save._rec = rec;
+      syncSaveButton(save);
+      actions = [button('btn-waiter', 'Show the waiter', () => openWaiter(waiterFromRec(rec), card.querySelector('.btn-waiter'))), save];
+    }
+
+    const dishNow = results.dish;
+    card = el('article', { class: 'result-card' + (gone ? ' is-out' : '') }, [
+      badge,
+      note ? el('p', { class: 'swap-note' }, [note]) : null,
+      el('div', { class: 'pick-head' }, [
+        el('h3', null, [rec.wine]),
+        gone ? null : shareButton(rec.wine, () => shareText(withDish(dishNow, recLine(rec)), 'Pick copied.'))
+      ]),
+      sayLine(rec.say),
+      meta ? el('p', { class: 'wine-meta' }, [meta]) : null,
+      price,
+      el('p', { class: 'reason' }, [rec.reason]),
+      rec.serve ? el('p', { class: 'serve-tip' }, [rec.serve]) : null,
+      el('div', { class: 'result-actions' }, actions),
+      el('div', { class: 'card-quiet' }, [
+        gone ? null : button('link-btn', "They've run out of it", () => startSwap(rec)),
+        button('link-btn icon-btn', 'Copy name', () => copyText(nameWithVintage(rec.wine, rec.vintage)))
+      ])
+    ]);
+    card._rec = rec;
+    return card;
+  }
+
+  /* ------------------------------------------------------------------ "They've run out of it" */
+
+  const swaps = new Map();         // recommendation -> { status: 'wait'|'error'|'none', message, ctl }
+  let swapQueue = Promise.resolve();   // one replacement request at a time, so two cards cannot be given the same wine
+
+  const wineKey = (wine, vintage) => str(wine).toLowerCase() + '|' + str(vintage).toLowerCase();
+
+  function cleanOut(list) {
+    return (Array.isArray(list) ? list : [])
+      .map((w) => ({ wine: str(w && w.wine, 300), vintage: str(w && w.vintage, 30) }))
+      .filter((w) => w.wine)
+      .slice(0, 200);
+  }
+
+  const isOut = (list, wine, vintage) => !!(list && list.ranOut) && list.ranOut.some((w) => wineKey(w.wine, w.vintage) === wineKey(wine, vintage));
+  const roleOf = (rec) => (['Safe Bet', 'Adventurous Pick', 'Best Value'].indexOf(rec.profile) === -1 ? 'Safe Bet' : rec.profile);
+
+  function requestFor(list, inputs, avoid) {
+    const input = {
+      wines: list.wines.map((w) => Object.assign({}, w)),
+      meal: inputs.dish,                        // '' when the dish box is empty: the AI layer handles "no dish"
+      prefs: inputs.prefs,
+      budget: budgetPhrase(inputs.budget, money),
+      verbosity: inputs.verbosity,
+      currencyHint: money.hint
+    };
+    if (avoid && avoid.length) input.avoid = avoid.map((w) => ({ wine: w.wine, vintage: w.vintage }));
+    return input;
+  }
+
+  // The inputs the picks on screen were made with. They are inside results.key, so older saved sessions have them too.
+  function inputsOf(shown) {
+    try {
+      const k = JSON.parse(shown.key);
+      if (Array.isArray(k) && k.length === 5 && Array.isArray(k[2])) {
+        return { dish: str(k[1], 300), prefs: k[2].map((v) => str(v, 60)), budget: str(k[3], 10), verbosity: k[4] === 'brief' ? 'brief' : 'full' };
+      }
+    } catch (err) { /* not a key this version wrote */ }
+    return Object.assign(currentInputs(), { dish: shown.dish });
+  }
+
+  function redrawPick(rec, next, takeFocus) {
+    const card = Array.prototype.find.call(dom.results.querySelectorAll('article.result-card'), (c) => c._rec === rec);
+    if (!card || ui.picksOpen || run || lastError || !results) return;
+    const active = document.activeElement;
+    const had = card.contains(active) || (takeFocus && (!active || active === document.body));
+    const fresh = resultCard(next || rec);
+    card.replaceWith(fresh);
+    if (had) focusNode(fresh.querySelector('.swap-wait, h3'));
+  }
+
+  function paintWineRows() {
+    const body = dom.results.querySelector('.list-table tbody');
+    if (!body || !read) return;
+    body.textContent = '';
+    read.wines.forEach((w) => body.append(wineRow(read, w)));
+  }
+
+  function wineRow(list, w) {
+    const out = isOut(list, w.name, w.vintage);
+    const name = out ? el('td', null, [
+      el('s', null, [w.name]), ' ',
+      button('link-btn out-undo', 'Undo run out', () => {
+        putBack(w.name, w.vintage);
+        focusNode(dom.results.querySelector('.list-details summary'));
+      }, { 'aria-label': 'Undo run out: ' + nameWithVintage(w.name, w.vintage) })
+    ]) : el('td', null, [w.name]);
+    return el('tr', { class: out ? 'is-out' : null }, [name, el('td', null, [w.vintage]), el('td', null, [w.price]), el('td', null, [w.glassPrice])]);
+  }
+
+  function putBack(wine, vintage) {
+    if (!read || !read.ranOut) return;
+    const key = wineKey(wine, vintage);
+    read.ranOut = read.ranOut.filter((w) => wineKey(w.wine, w.vintage) !== key);
+    ((results && results.recommendations) || []).forEach((rec) => {
+      if (wineKey(rec.wine, rec.vintage) !== key) return;
+      const state = swaps.get(rec);
+      if (state && state.ctl) state.ctl.abort();
+      swaps.delete(rec);
+      redrawPick(rec);
+    });
+    paintWineRows();
+    persist();
+  }
+
+  function stopSwap(rec) {
+    const state = swaps.get(rec);
+    if (state && state.ctl) state.ctl.abort();
+    swaps.delete(rec);
+    redrawPick(rec);
+  }
+
+  function stopSwaps() {
+    swaps.forEach((state) => { if (state.ctl) state.ctl.abort(); });
+    swaps.clear();
+  }
+
+  function startSwap(rec) {
+    const list = read, shown = results;
+    if (!list || !shown) return;
+    const old = swaps.get(rec);
+    if (old && old.status === 'wait') return;
+    if (!isOut(list, rec.wine, rec.vintage)) list.ranOut = (list.ranOut || []).concat([{ wine: rec.wine, vintage: rec.vintage }]);
+    const state = { status: 'wait', message: '', ctl: new AbortController() };
+    swaps.set(rec, state);
+    redrawPick(rec, rec, true);
+    paintWineRows();
+    persist();                                  // a reload from here on still knows the wine has gone
+    swapQueue = swapQueue.then(() => swapPick(list, shown, rec, state)).catch(() => {});
+  }
+
+  async function swapPick(list, shown, rec, state) {
+    const stale = () => swaps.get(rec) !== state || results !== shown || read !== list;
+    if (stale()) return;
+    const at = shown.recommendations.indexOf(rec);
+    const others = shown.recommendations.filter((r) => r !== rec);
+    const avoid = cleanOut(list.ranOut);
+    shown.recommendations.forEach((r) => {
+      if (!avoid.some((w) => wineKey(w.wine, w.vintage) === wineKey(r.wine, r.vintage))) avoid.push({ wine: r.wine, vintage: r.vintage });
+    });
+    const none = 'Nothing else on this list suits your dish. Your other picks still stand.';
+    let next = null;
+    try {
+      const ai = window.CorkAI;
+      if (!ai || typeof ai.recommend !== 'function') throw missingAI();
+      const input = requestFor(list, inputsOf(shown), avoid);
+      input.replace = { role: roleOf(rec), keep: others.filter((r) => !isOut(list, r.wine, r.vintage)).map((r) => Object.assign({}, r)) };
+      // Stop must free the queue even if the request itself is slow to notice.
+      const stopped = new Promise((resolve) => state.ctl.signal.addEventListener('abort', () => resolve(null)));
+      const res = await Promise.race([retryAfterHidden(() => ai.recommend(input, { signal: state.ctl.signal }), state.ctl.signal), stopped]);
+      if (stale()) return;
+      next = cleanRecs(res && res.recommendations)
+        .find((r) => !avoid.some((w) => wineKey(w.wine, w.vintage) === wineKey(r.wine, r.vintage))) || null;
+      if (!next) { state.status = 'none'; state.message = none; }
+    } catch (err) {
+      if (stale()) return;
+      const e = normaliseError(err);
+      if (e.code === 'cancelled') { stopSwap(rec); return; }
+      state.status = e.code === 'no_match' ? 'none' : 'error';
+      state.message = e.code === 'no_match' ? none : e.message;
+    }
+    if (next) {
+      next.profile = roleOf(rec);
+      next.replaces = rec.wine;
+      shown.recommendations[at] = next;
+      swaps.delete(rec);
+    }
+    redrawPick(rec, next || rec, true);
+    persist();
+    if (ui.picksOpen || ui.step !== 3) {
+      toast(next ? 'Your new pick is ready.' : 'We could not find another wine.', { label: 'Show', run: () => goToStep(3) });
+    }
+  }
+
+  /* ------------------------------------------------------------------ show the waiter */
+
+  let waiter = null;               // the open card: { node, opener, lock, refit, shown }
+
+  function wineFor(rec) {
+    const wines = read ? read.wines : [];
+    const sameName = wines.filter((w) => w.name === rec.wine);
+    return sameName.find((w) => w.vintage === rec.vintage && w.price === rec.price && w.glassPrice === rec.glassPrice)
+      || sameName.find((w) => w.vintage === rec.vintage) || sameName[0]
+      || wines.find((w) => w.name.toLowerCase() === rec.wine.toLowerCase()) || null;
+  }
+
+  const askedByGlass = () => !!results && inputsOf(results).prefs.indexOf('By the glass only') !== -1;
+
+  // What the card shows: the glass price when that is what was asked for (or all there is), otherwise the bottle.
+  function priceParts(price, glassPrice, byGlass) {
+    if (glassPrice && (byGlass || !price)) return [glassPrice, 'by the glass'];
+    return price ? [price, /\(/.test(price) ? '' : 'bottle'] : ['', ''];   // "(37.5cl)" already says what it buys
+  }
+
+  function waiterFromRec(rec) {
+    const wine = wineFor(rec);
+    const price = priceParts(rec.price, rec.glassPrice, askedByGlass());
+    return { wine: rec.wine, vintage: rec.vintage, price: price[0], unit: price[1], section: wine ? wine.section : '' };
+  }
+
+  function waiterFromPick(pick) {
+    let price = priceParts(pick.price, pick.glassPrice, pick.byGlass === '1');
+    if (!price[0]) price = [str(pick.priceOnMenu), ''];       // picks saved before the two prices were kept apart
+    return { wine: pick.wine, vintage: pick.vintage, price: price[0], unit: price[1], section: str(pick.section) };
+  }
+
+  const isWaiterOpen = () => !!waiter;
+
+  // The wine's name as large as the card allows without breaking a word or needing to scroll.
+  function fitWaiter() {
+    if (!waiter) return;
+    const body = waiter.node.querySelector('.waiter-body');
+    const name = waiter.node.querySelector('.waiter-name');
+    name.classList.remove('is-long');
+    let low = 26, high = 112;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      name.style.fontSize = mid + 'px';
+      if (name.scrollWidth <= name.clientWidth && body.scrollHeight <= body.clientHeight) low = mid; else high = mid - 1;
+    }
+    name.style.fontSize = low + 'px';
+    if (name.scrollWidth > name.clientWidth) name.classList.add('is-long');
+  }
+
+  async function holdScreen(card) {
+    try {
+      if (!navigator.wakeLock || card.lock) return;
+      const lock = await navigator.wakeLock.request('screen');
+      if (waiter !== card) { await lock.release(); return; }
+      card.lock = lock;
+      lock.addEventListener('release', () => { if (card.lock === lock) card.lock = null; });
+    } catch (err) { /* refused (battery saver, or this view does not allow it): the card still works */ }
+  }
+
+  function openWaiter(info, opener) {
+    closeWaiter();
+    const close = button('waiter-close', 'Close', () => closeWaiter());
+    const vintage = info.vintage && info.wine.indexOf(info.vintage) === -1 ? info.vintage : '';
+    const node = el('dialog', { class: 'waiter', 'aria-modal': 'true', 'aria-labelledby': 'waiterName', 'aria-describedby': 'waiterDetails' }, [
+      el('div', { class: 'waiter-body' }, [
+        el('div', { class: 'waiter-text' }, [
+          el('h2', { class: 'waiter-name', id: 'waiterName' }, [info.wine]),
+          el('div', { id: 'waiterDetails' }, [
+            vintage ? el('p', { class: 'waiter-vintage' }, [vintage]) : null,
+            info.price ? el('p', { class: 'waiter-price' }, [info.price, info.unit ? ' ' : null,
+              info.unit ? el('span', { class: 'waiter-unit' }, [info.unit]) : null]) : null,
+            info.section ? el('p', { class: 'waiter-section' }, ['Listed under ' + info.section]) : null
+          ])
+        ])
+      ]),
+      close
+    ]);
+    node.addEventListener('cancel', (e) => { e.preventDefault(); closeWaiter(); });
+    node.addEventListener('close', () => { if (waiter && waiter.node === node) closeWaiter(); });
+    node.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeWaiter(); } });
+    document.body.append(node);
+    const card = { node: node, opener: opener, lock: null, refit: () => fitWaiter(),
+      shown: () => { if (!document.hidden) holdScreen(card); } };
+    waiter = card;
+    try { node.showModal(); } catch (err) { node.setAttribute('open', ''); }
+    fitWaiter();
+    close.focus();
+    window.addEventListener('resize', card.refit);
+    document.addEventListener('visibilitychange', card.shown);   // the lock is dropped whenever the page is hidden
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(card.refit);
+    holdScreen(card);
+  }
+
+  function closeWaiter() {
+    const card = waiter;
+    if (!card) return;
+    waiter = null;
+    window.removeEventListener('resize', card.refit);
+    document.removeEventListener('visibilitychange', card.shown);
+    if (card.lock) { try { card.lock.release().catch(() => {}); } catch (err) { /* already released */ } }
+    try { card.node.close(); } catch (err) { /* never opened as a dialog */ }
+    card.node.remove();
+    if (card.opener && card.opener.isConnected) card.opener.focus({ preventScroll: true });
+    else focusNode(dom.results.querySelector('h2'));
   }
 
   function scanDifferentList() {
@@ -1233,7 +1680,11 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     if (!wine) return null;
     let dish = str(raw.dish, 300);
     if (dish === OLD_NO_DISH) dish = '';
-    return {
+    const extra = {};                                   // only picks saved since these were kept have them
+    [['say', 120], ['price', 60], ['glassPrice', 60], ['section', 100], ['byGlass', 1]].forEach(([key, max]) => {
+      if (str(raw[key], max)) extra[key] = str(raw[key], max);
+    });
+    return Object.assign(extra, {
       id: str(raw.id, 60) || newId('p'),
       wine: wine,
       vintage: str(raw.vintage, 30),
@@ -1245,7 +1696,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       priceRange: str(raw.priceRange, 200),
       whereToBuy: str(raw.whereToBuy, 300),
       savedAt: str(raw.savedAt, 40)
-    };
+    });
   }
 
   function loadPicks() {
@@ -1339,6 +1790,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     const pick = cleanPick({
       id: newId('p'), wine: rec.wine, vintage: rec.vintage, dish: results.dish,
       priceOnMenu: menuPrice(rec), profile: rec.profile, reason: rec.reason,
+      say: rec.say, price: rec.price, glassPrice: rec.glassPrice, section: (wineFor(rec) || {}).section, byGlass: askedByGlass() ? '1' : '',
       savedAt: new Date().toISOString()
     });
     picks.unshift(pick);
@@ -1406,15 +1858,17 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
           shareButton(pick.wine, () => shareText(withDish(pick.dish, pickLine({ profile: pick.profile, wine: pick.wine,
             vintage: pick.vintage, price: pick.priceOnMenu, why: pick.reason || pick.description })), 'Pick copied.'))
         ]),
+        sayLine(pick.say),
         meta ? el('p', { class: 'pick-meta' }, [meta]) : null,
         pick.description ? el('p', { class: 'reason' }, [pick.description]) : null,
         buy ? el('p', { class: 'pick-meta' }, [buy])
           : waiting ? el('p', { class: 'pick-meta' }, ['Looking up tasting notes and typical prices...']) : null,
+        button('btn-waiter', 'Show the waiter', (e) => openWaiter(waiterFromPick(pick), e.currentTarget)),
         el('div', { class: 'result-actions' }, [
           button('icon-btn', '\u2191', () => movePick(pick.id, -1), { 'aria-label': 'Move up', disabled: i === 0 }),
           button('icon-btn', '\u2193', () => movePick(pick.id, 1), { 'aria-label': 'Move down', disabled: i === picks.length - 1 }),
-          button('icon-btn', 'Copy name', () => copyText(nameWithVintage(pick.wine, pick.vintage))),
-          button('icon-btn', 'Remove', () => removePick(pick.id))
+          button('link-btn icon-btn', 'Copy name', () => copyText(nameWithVintage(pick.wine, pick.vintage))),
+          button('link-btn icon-btn', 'Remove', () => removePick(pick.id))
         ])
       ]));
     });
@@ -1641,7 +2095,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       verbosity: form.verbosity,
       photoCount: photos.length,                  // a number only: photos themselves are never stored
       read: read && read.status === 'done'
-        ? { id: read.id, readAt: read.readAt, wines: read.wines, truncated: read.truncated, pagesRead: read.pagesRead } : null,
+        ? { id: read.id, readAt: read.readAt, wines: read.wines, truncated: read.truncated, pagesRead: read.pagesRead,
+          ranOut: read.ranOut || [] } : null,
       results: results
         ? { key: results.key, readId: results.readId, dish: results.dish, recommendations: results.recommendations, note: results.note } : null
     };
@@ -1671,7 +2126,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       if (wines.length) {
         read = { id: str(data.read.id, 60) || newId('r'), status: 'done', ctl: null, stage: 'reading', winesSoFar: wines.length,
           readAt: Number(data.read.readAt) || 0, wines: wines, truncated: !!data.read.truncated, pagesRead: Math.max(0, Math.floor(Number(data.read.pagesRead)) || 0),
-          error: null, promise: null };
+          ranOut: cleanOut(data.read.ranOut), error: null, promise: null };
       }
     }
     if (read && data.results && typeof data.results === 'object' && data.results.readId === read.id) {
@@ -1686,7 +2141,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     if (step === 2 && !read) step = 1;
     ui.step = step;
     ui.picksOpen = data.picksOpen === true;
-    if (Number(data.photoCount) > 0 && !read) {
+    if (Number(data.photoCount) > 0 && !read && !cameraLost) {
       toast('The page reloaded, so your photos need adding again.');
     }
     return true;
@@ -1894,6 +2349,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   /* ------------------------------------------------------------------ boot */
 
   let started = false;
+  let cameraLost = false;
 
   function start(hotData) {
     if (started) return;
@@ -1902,6 +2358,10 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     loadPicks();
     wireForm();
     wireCapture();
+    // Read before anything can clear it. A photo waiting in an input means nothing was lost.
+    cameraLost = cameraClosedPage()
+      && ![dom.cameraInput, dom.libraryInput, dom.filesInput].some((input) => input && input.files && input.files.length);
+    watchCamera();
 
     // In-progress state: the host's hot-reload data when there is some, otherwise this tab's session storage.
     let restored = false;
@@ -1913,7 +2373,10 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     // On a weak signal a photo can be chosen before this script has arrived. Nothing heard that, but the photo is still in
     // its input: open on the scan step, whatever was restored, and take it at the end of this function.
     const early = [dom.cameraInput, dom.libraryInput, dom.filesInput].filter((input) => input && input.files && input.files.length);
-    if (early.length) { ui.step = 1; ui.picksOpen = false; }
+    // index.html notes a tap on "Try a sample list" made before now.
+    const boot = window.CorkBoot;
+    const wantsSample = !!boot && boot.wantsSample() && !early.length;
+    if (early.length || cameraLost || wantsSample) { ui.step = 1; ui.picksOpen = false; }
 
     offeringList = !!loadList() && !read;        // loadList also clears out an expired list
 
@@ -1941,6 +2404,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       if (ui.picksOpen) refreshPicks(); else syncSaveButtons();
     });
 
+    startHistory();
+    if (early.length || cameraLost || wantsSample) { ui.step = 1; ui.picksOpen = false; }
     syncForm();
     syncPicksCount();
     renderPhotos();
@@ -1949,6 +2414,9 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     if (ui.picksOpen || ui.step === 3) renderStep3();
 
     early.forEach((input) => input.dispatchEvent(new Event('change')));
+    if (cameraLost) showCameraNote();
+    if (boot) boot.ready();
+    if (wantsSample) addSample();
 
     initGlow();
     checkAI();
