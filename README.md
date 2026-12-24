@@ -34,7 +34,7 @@ as environment variables on the Netlify project and redeploy it.
 | `index.html` | The page shell |
 | `styles.css` | The design, light and dark themes |
 | `js/byok.js` | The free scanner, the own-key card and the calls to Anthropic's API |
-| `scanner/` | A copy of the scanner service's code (it is deployed on Netlify, not from this repo) |
+| `scanner/` | A copy of the scanner service's code (it is deployed on Netlify, not from this repo). `npm run build` bundles `src/scan.mjs` and its libraries into the one file Netlify runs |
 | `js/ai.js` | Prompts, photo preparation, reading and checking the answers |
 | `js/app.js` | The steps, results, saved picks and everything you tap |
 

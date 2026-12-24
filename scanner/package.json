@@ -3,8 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "build": "esbuild src/scan.mjs --bundle --platform=node --format=esm --target=node20 --outfile=netlify/functions/scan.mjs --banner:js=\"import { createRequire as __corkRequire } from 'node:module'; const require = __corkRequire(import.meta.url);\""
+  },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
     "@netlify/blobs": "^8.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
   }
 }

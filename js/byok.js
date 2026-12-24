@@ -23,12 +23,14 @@
   // which leaves "Open in Claude" and the visitor's own key as the ways to scan.
   var FREE_API = 'https://corkboard-wine-k7x2.netlify.app/api/scan';
   var API_VERSION = '2023-06-01';
-  var MAX_TOKENS = 4096;
   // Which Claude model answers. "fast" is the default; the visitor can switch in the key card.
   // Check https://docs.claude.com/en/docs/about-claude/models before changing these ids.
+  // Both models think before answering unless told otherwise, and thinking counts toward max_tokens,
+  // so a small cap can come back empty. Haiku 5.5 takes thinking "disabled"; Sonnet 5.5 does not,
+  // so it runs at low effort with room to spare. `extra` is merged into each request.
   var MODELS = {
-    fast: { label: 'Claude Haiku 5.5', id: 'claude-haiku-5-5' },
-    capable: { label: 'Claude Sonnet 5.5', id: 'claude-sonnet-5-5' }
+    fast: { label: 'Claude Haiku 5.5', id: 'claude-haiku-5-5', maxTokens: 4096, extra: { thinking: { type: 'disabled' } } },
+    capable: { label: 'Claude Sonnet 5.5', id: 'claude-sonnet-5-5', maxTokens: 8192, extra: { output_config: { effort: 'low' } } }
   };
 
   /* ------------------------------------------------------------------ storage (may be blocked) */
@@ -107,6 +109,7 @@
         last.content = parts.concat([{ type: 'text', text: last.content }]);
       }
 
+      var chosen = MODELS[getModel()];
       var response;
       try {
         response = await window.fetch(API_URL, {
@@ -118,7 +121,7 @@
             'anthropic-version': API_VERSION,
             'anthropic-dangerous-direct-browser-access': 'true'   // the API's opt-in for calls made with the user's own key
           },
-          body: JSON.stringify({ model: MODELS[getModel()].id, max_tokens: MAX_TOKENS, messages: messages })
+          body: JSON.stringify(Object.assign({ model: chosen.id, max_tokens: chosen.maxTokens, messages: messages }, chosen.extra))
         });
       } catch (err) {
         if ((err && err.name === 'AbortError') || (opts.signal && opts.signal.aborted)) throw fail('cancelled');

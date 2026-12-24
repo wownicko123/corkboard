@@ -112,7 +112,12 @@ export function createHandler(deps = {}) {
     const content = images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.media_type, data: image.data } }));
     content.push({ type: "text", text: prompt });
     try {
-      const message = await makeClient().messages.create({ model: model(), max_tokens: task.maxTokens, messages: [{ role: "user", content }] });
+      // Claude Haiku 5.5 thinks by default and thinking counts toward max_tokens. These tasks are short and fixed,
+      // so thinking is turned off to keep each answer inside its cap and the cost low.
+      const modelId = model();
+      const params = { model: modelId, max_tokens: task.maxTokens, messages: [{ role: "user", content }] };
+      if (/^claude-haiku-5-5/.test(modelId)) params.thinking = { type: "disabled" };
+      const message = await makeClient().messages.create(params);
       const text = (message.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
       if (message.stop_reason === "refusal") return json({ error: "refused" }, 422);
       return json({ text, truncated: message.stop_reason === "max_tokens", task: task.name });

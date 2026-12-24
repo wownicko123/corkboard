@@ -1,0 +1,3 @@
+node_modules/
+# built by "npm run build" from src/scan.mjs
+netlify/functions/scan.mjs
