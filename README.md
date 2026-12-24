@@ -69,7 +69,7 @@ visit, unless it is on the home screen. "Save a backup" and "Restore from a back
 | `styles.css` | The design, light and dark themes |
 | `js/byok.js` | The free scanner, the own-key card and the calls to Anthropic's API |
 | `scanner/` | A copy of the scanner service's code (it is deployed on Netlify, not from this repo). `npm run build` bundles `src/scan.mjs` and its libraries into the one file Netlify runs |
-| `js/ai.js` | Prompts, photo preparation, reading and checking the answers |
+| `js/ai.js` | Prompts, photo preparation (straightening a tilted page, cutting, compressing), reading and checking the answers |
 | `js/photo-check.js` | Warns, before a scan is spent, when a photo looks too dark, blurry or small |
 | `js/app.js` | The steps, results, saved picks and everything you tap |
 | `js/install.js` | Registers the service worker and shows the install hint (website only) |
@@ -97,6 +97,7 @@ folder `/ (root)` -> Save. The site appears at `https://<your-username>.github.i
 
 ## Limits
 
-Reading accuracy depends on the photo. Check a pick against the printed list before ordering; the
+Reading accuracy depends on the photo. A tilt of up to about ten degrees is straightened; a page turned on its
+side, or curved in a menu holder, is not. Check a pick against the printed list before ordering; the
 "See all wines we read" table under the results shows exactly what was read. Typical retail prices
 shown on saved picks are rough guides, not live prices.

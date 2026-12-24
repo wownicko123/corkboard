@@ -152,7 +152,7 @@
   // third and the prompt needs room, which leaves 4.2 MB of JPEG. Images aim much lower than that, because
   // restaurant upload speeds are often only 1 to 2 Mbit/s.
   var HOSTED_MAX_TOTAL_BYTES = 4200000;
-  var HOSTED_TARGET_IMAGE_BYTES = 300000;
+  var HOSTED_TARGET_IMAGE_BYTES = 600000;
   // How long one request may take: the scanner's own 60 seconds and some slack, plus the upload at a slow
   // 400 kbit/s (50 characters a millisecond).
   var HOSTED_WAIT_MS = 75000;
@@ -287,7 +287,9 @@
     });
    };
    ask.limits = function () {
-    var images = { maxCount: 8, maxInputBytes: 5 * 1024 * 1024, mediaTypes: ['image/jpeg', 'image/png', 'image/webp'] };
+    // The Claude models used here read an image of up to 2,576 pixels on its long side and about 3.7 megapixels as it is,
+    // so a photo goes as one or two large pieces, one photo per request. Fewer cuts keep a wine and its price together.
+    var images = { maxCount: 2, maxPixels: 3600000, maxEdge: 2576, maxInputBytes: 5 * 1024 * 1024, mediaTypes: ['image/jpeg', 'image/png', 'image/webp'] };
     if (ask === sampleHosted) { images.maxTotalBytes = HOSTED_MAX_TOTAL_BYTES; images.targetImageBytes = HOSTED_TARGET_IMAGE_BYTES; }
     return Promise.resolve({ maxPromptBytes: 262144, images: images });
    };

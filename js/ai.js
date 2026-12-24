@@ -66,6 +66,22 @@
       budgetScales: [1, 0.85, 0.72, 0.6]
     },
 
+    // Used instead when limits().images says that larger images reach the model unshrunk (the API routes; the page
+    // inside Claude does not). Fewer cuts keep a wine and its price together, so a photo is two pieces at most.
+    largeTile: { overlap: 0.12, maxBandsPerPhoto: 2 },
+
+    // Straightening: how the tilt of the print is looked for (see printTilt).
+    straighten: {
+      edge: 800, // long side of the small grey copy the tilt is measured on
+      maxTilt: 10, // degrees either way
+      least: 0.4, // smaller tilts are left alone
+      clear: 1.3, // the best angle must stand out from the typical one by this factor
+      minInk: 10, // difference from the surroundings (0 to 255) that counts as print
+      maxInk: 80, // and the most any one point can count for
+      minPoints: 400, // too little print to judge
+      maxPoints: 60000
+    },
+
     // Length caps (characters) for text that came from the model or is put into a prompt.
     text: {
       name: 140,
@@ -557,41 +573,49 @@
    * Band maths (pure): how a photo is cut up for sending
    * ---------------------------------------------------------------------------------------------- */
   // The largest scale (never above 1) at which a w x h piece fits the per-image budget.
-  function fitScale(w, h) {
-    var T = CONFIG.tile;
+  function fitScale(w, h, tile) {
+    var T = tile || CONFIG.tile;
     return Math.min(1, Math.sqrt(T.maxPixels / (w * h)), T.maxEdge / Math.max(w, h));
   }
 
   // Height of each of n equal bands covering H when neighbours overlap by `overlap` of a band.
-  function bandHeight(H, n) {
-    return n <= 1 ? H : H / (n - (n - 1) * CONFIG.tile.overlap);
+  function bandHeight(H, n, tile) {
+    return n <= 1 ? H : H / (n - (n - 1) * (tile || CONFIG.tile).overlap);
   }
 
   // How many bands to cut a W x H photo into when at most `budget` images may be spent on it.
-  function chooseBandCount(W, H, budget) {
-    var T = CONFIG.tile;
+  function chooseBandCount(W, H, budget, tile) {
+    var T = tile || CONFIG.tile;
     var cap = Math.max(1, Math.min(Math.floor(budget) || 1, T.maxBandsPerPhoto));
-    if (cap === 1 || fitScale(W, H) >= T.noTileScale) return 1; // already small: send it whole
-    var best = fitScale(W, bandHeight(H, cap));
+    if (cap === 1 || fitScale(W, H, T) >= T.noTileScale) return 1; // already small: send it whole
+    var best = fitScale(W, bandHeight(H, cap, T), T);
     for (var n = 1; n < cap; n++) {
-      if (fitScale(W, bandHeight(H, n)) >= best * T.nearBest) return n;
+      if (fitScale(W, bandHeight(H, n, T), T) >= best * T.nearBest) return n;
     }
     return cap;
   }
 
   // The plan for one photo: { count, bands: [{ sx, sy, sw, sh, w, h, scale }] } where s* is the source
   // rectangle in the (upright) photo and w x h is the size of the image sent for it. Top to bottom.
-  function planPhoto(W, H, budget) {
+  function planPhoto(W, H, budget, tile) {
+    var T = tile || CONFIG.tile;
     W = Math.max(1, Math.floor(W)); H = Math.max(1, Math.floor(H));
-    var n = chooseBandCount(W, H, budget);
-    var h = bandHeight(H, n), step = h * (1 - CONFIG.tile.overlap), bands = [];
+    var n = chooseBandCount(W, H, budget, T);
+    var h = bandHeight(H, n, T), step = h * (1 - T.overlap), bands = [];
     for (var i = 0; i < n; i++) {
       var y0 = Math.max(0, Math.min(H - 1, Math.round(i * step)));
       var y1 = i === n - 1 ? H : Math.max(y0 + 1, Math.min(H, Math.round(i * step + h)));
-      var sh = y1 - y0, scale = fitScale(W, sh);
+      var sh = y1 - y0, scale = fitScale(W, sh, T);
       bands.push({ sx: 0, sy: y0, sw: W, sh: sh, w: Math.max(1, Math.floor(W * scale)), h: Math.max(1, Math.floor(sh * scale)), scale: scale });
     }
     return { count: n, bands: bands };
+  }
+
+  // The tile settings for a route: the large ones when limits() says bigger images are read as they are.
+  function tileFor(limits) {
+    var images = limits && limits.images ? limits.images : {}, pixels = Number(images.maxPixels), edge = Number(images.maxEdge);
+    if (!(pixels > CONFIG.tile.maxPixels && edge >= CONFIG.tile.maxEdge)) return CONFIG.tile;
+    return Object.assign({}, CONFIG.tile, CONFIG.largeTile, { maxPixels: pixels, maxEdge: edge });
   }
 
   // Which photos go into which call. All together when their bands fit one call's image allowance;
@@ -607,6 +631,66 @@
   function shareOfCap(room, callsLeft) {
     if (callsLeft <= 1) return room;
     return Math.min(room, Math.max(CONFIG.minWinesPerCall, Math.ceil(room / callsLeft)));
+  }
+
+  /* ------------------------------------------------------------------------------------------------
+   * Straightening (pure): the tilt of the print
+   * ---------------------------------------------------------------------------------------------- */
+  // A page held two or three degrees off does more harm than it looks: cuts run across its lines, so a name lands in
+  // one piece and its price in the next. With the real model one such photo (2.8 degrees) gave 35 of 45 wines, 22 of
+  // them with a neighbour's price. The same photo turned level gave all 45 right.
+  //
+  // printTilt() measures it on a small grey copy (one byte per pixel). Print is whatever differs from its own
+  // surroundings, so uneven light, and light print on a dark page, both work. Adding up the print along the lines gives
+  // sharp peaks and empty gaps when the angle is right, and a smear when it is not; the sharpest angle is the tilt.
+  // Degrees, positive when the lines run down to the right. 0 when the page is level or there is nothing clear to go by.
+  function printTilt(gray, w, h) {
+    var T = CONFIG.straighten, W1 = w + 1, x, y, i;
+    if (!(w >= 60 && h >= 60) || gray.length < w * h) return 0;
+    var sums = new Float64Array(W1 * (h + 1)); // summed areas, for the mean of any box in four look-ups
+    for (y = 0; y < h; y++) {
+      var run = 0;
+      for (x = 0; x < w; x++) { run += gray[y * w + x]; sums[(y + 1) * W1 + x + 1] = sums[y * W1 + x + 1] + run; }
+    }
+    var r = Math.max(4, Math.round(Math.max(w, h) / 60)), ink = new Uint8Array(w * h), total = 0;
+    for (y = 0; y < h; y++) {
+      var y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+      for (x = 0; x < w; x++) {
+        var x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+        var mean = (sums[y1 * W1 + x1] - sums[y0 * W1 + x1] - sums[y1 * W1 + x0] + sums[y0 * W1 + x0]) / ((y1 - y0) * (x1 - x0));
+        total += (ink[y * w + x] = Math.min(255, Math.abs(gray[y * w + x] - mean)));
+      }
+    }
+    var floor = Math.max(T.minInk, 2 * total / (w * h)), xs = [], ys = [], vs = [];
+    for (y = 0, i = 0; y < h; y++) {
+      for (x = 0; x < w; x++, i++) {
+        if (ink[i] > floor) { xs.push(x - w / 2); ys.push(y - h / 2); vs.push(Math.min(T.maxInk, ink[i])); }
+      }
+    }
+    if (xs.length < T.minPoints) return 0;
+    var skip = Math.max(1, Math.ceil(xs.length / T.maxPoints)), bins = new Float64Array(2 * h + w), middle = bins.length >> 1;
+    function sharpness(degrees) {
+      var slope = Math.tan(degrees * Math.PI / 180), score = 0, k;
+      bins.fill(0);
+      for (k = 0; k < xs.length; k += skip) bins[Math.round(ys[k] - xs[k] * slope) + middle] += vs[k];
+      for (k = 1; k < bins.length; k++) { var d = bins[k] - bins[k - 1]; score += d * d; }
+      return score;
+    }
+    var scores = [], best = 0, top = -1, a;
+    for (a = -T.maxTilt; a <= T.maxTilt; a += 0.5) {
+      var s = sharpness(a);
+      scores.push(s);
+      if (s > top) { top = s; best = a; }
+    }
+    if (Math.abs(best) >= T.maxTilt) return 0; // at the edge of the search: not a real peak
+    scores.sort(function (p, q) { return p - q; });
+    if (top < T.clear * scores[scores.length >> 1]) return 0;
+    var centre = best;
+    for (a = centre - 0.4; a <= centre + 0.41; a += 0.1) {
+      var f = sharpness(a);
+      if (f > top) { top = f; best = a; }
+    }
+    return Math.abs(best) < T.least ? 0 : Math.round(best * 10) / 10;
   }
 
   /* ------------------------------------------------------------------------------------------------
@@ -698,16 +782,45 @@
     });
   }
 
-  // Draws one band of the photo at w x h. The caller sets the canvas size to 0 when it has finished with it.
-  function drawBand(source, band, w, h) {
-    var out = newCanvas(w, h), from = source, sx = band.sx, sy = band.sy, sw = band.sw, sh = band.sh, mid = null;
+  // Measures the tilt of a decoded photo and adds what drawBand needs: `turn` (degrees that make it level) and the
+  // size of the page once turned, large enough that no corner is lost.
+  function levelPhoto(decoded) {
+    var w = decoded.width, h = decoded.height, turn = 0;
+    try {
+      var k = Math.min(1, CONFIG.straighten.edge / Math.max(w, h)), gw = Math.max(1, Math.round(w * k)), gh = Math.max(1, Math.round(h * k));
+      var small = newCanvas(gw, gh);
+      small.ctx.drawImage(decoded.source, 0, 0, gw, gh);
+      var rgba = small.ctx.getImageData(0, 0, gw, gh).data, gray = new Uint8Array(gw * gh);
+      small.canvas.width = small.canvas.height = 0;
+      for (var i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+      turn = -printTilt(gray, gw, gh) || 0;
+    } catch (e) { turn = 0; } // straightening is a help, never a reason to fail
+    var rad = Math.abs(turn) * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad);
+    return { source: decoded.source, width: w, height: h, turn: turn, pageW: Math.ceil(w * cos + h * sin - 1e-6), pageH: Math.ceil(h * cos + w * sin - 1e-6) };
+  }
+
+  // Draws one band of the (levelled) photo at w x h. The caller sets the canvas size to 0 when it has finished with it.
+  function drawBand(photo, band, w, h) {
+    var out = newCanvas(w, h), mid = null, to = out, tw = w, th = h;
     if (w < band.sw * 0.5) { // shrinking by more than half in one step aliases small print: go via double size
-      mid = newCanvas(w * 2, h * 2);
-      mid.ctx.drawImage(source, sx, sy, sw, sh, 0, 0, w * 2, h * 2);
-      from = mid.canvas; sx = 0; sy = 0; sw = w * 2; sh = h * 2;
+      mid = to = newCanvas(tw = w * 2, th = h * 2);
     }
-    out.ctx.drawImage(from, sx, sy, sw, sh, 0, 0, w, h);
-    if (mid) { mid.canvas.width = mid.canvas.height = 0; } // hand the memory back early (matters on iOS)
+    if (photo.turn) {
+      var kx = tw / band.sw, ky = th / band.sh;
+      to.ctx.fillStyle = '#8c8c8c'; // the empty corners a turn leaves: plain grey, so they do not read as paper
+      to.ctx.fillRect(0, 0, tw, th);
+      to.ctx.setTransform(kx, 0, 0, ky, -band.sx * kx, -band.sy * ky);
+      to.ctx.translate(photo.pageW / 2, photo.pageH / 2);
+      to.ctx.rotate(photo.turn * Math.PI / 180);
+      to.ctx.drawImage(photo.source, -photo.width / 2, -photo.height / 2, photo.width, photo.height);
+      to.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    } else {
+      to.ctx.drawImage(photo.source, band.sx, band.sy, band.sw, band.sh, 0, 0, tw, th);
+    }
+    if (mid) {
+      out.ctx.drawImage(mid.canvas, 0, 0, tw, th, 0, 0, w, h);
+      mid.canvas.width = mid.canvas.height = 0; // hand the memory back early (matters on iOS)
+    }
     return out.canvas;
   }
 
@@ -724,11 +837,11 @@
   // One band of the photo as a JPEG blob. With a budget, every try is encoded from the drawn pixels (never
   // from an earlier JPEG): quality steps down until the target is met, then size until the share is met.
   // `last` remembers the quality the previous band of the photo needed, so the next one starts one step above it.
-  async function renderBand(source, band, budget, last) {
+  async function renderBand(photo, band, budget, last) {
     var qualities = budget ? CONFIG.tile.budgetQualities : [CONFIG.tile.jpegQuality];
     var scales = budget ? CONFIG.tile.budgetScales : [1];
     for (var s = 0; s < scales.length; s++) {
-      var canvas = drawBand(source, band, Math.max(1, Math.floor(band.w * scales[s])), Math.max(1, Math.floor(band.h * scales[s])));
+      var canvas = drawBand(photo, band, Math.max(1, Math.floor(band.w * scales[s])), Math.max(1, Math.floor(band.h * scales[s])));
       try {
         var blob = null;
         for (var q = s ? qualities.length - 1 : Math.max(0, last.quality - 1); q < qualities.length; q++) {
@@ -745,7 +858,7 @@
   }
 
   // Photos -> [{ width, height, bands: [Blob] }], one photo at a time so only one is decoded in memory.
-  async function preparePhotos(photos, maxImages, signal, budget) {
+  async function preparePhotos(photos, maxImages, signal, budget, tile) {
     var prepared = [];
     for (var i = 0; i < photos.length; i++) {
       throwIfAborted(signal);
@@ -754,10 +867,12 @@
         throw makeError(/^image\/hei[cf]/i.test(photos[i].type) ? 'image_heic' : 'image_unreadable');
       }
       try {
-        var plan = planPhoto(decoded.width, decoded.height, maxImages), blobs = [], last = { quality: 0 };
+        var photo = levelPhoto(decoded);
+        var plan = planPhoto(photo.pageW, photo.pageH, maxImages, tile), blobs = [], last = { quality: 0 };
+        await breathe();
         for (var b = 0; b < plan.bands.length; b++) {
           throwIfAborted(signal);
-          blobs.push(await renderBand(decoded.source, plan.bands[b], budget, last));
+          blobs.push(await renderBand(photo, plan.bands[b], budget, last));
           await breathe();
         }
         prepared.push({ width: decoded.width, height: decoded.height, bands: blobs });
@@ -1127,7 +1242,7 @@
     if (!st.images) throw makeError('no_images');
 
     progress({ stage: 'preparing' });
-    var prepared = await preparePhotos(photos, st.maxImages, signal, byteBudget(handle.limits, st.maxImages));
+    var prepared = await preparePhotos(photos, st.maxImages, signal, byteBudget(handle.limits, st.maxImages), tileFor(handle.limits));
     var groups = planCalls(prepared.map(function (p) { return p.bands.length; }), st.maxImages);
 
     // One call when every band fits its image allowance; otherwise one call per photo, one after another.
@@ -1284,6 +1399,8 @@
       chooseBandCount: chooseBandCount,
       planPhoto: planPhoto,
       planCalls: planCalls,
+      tileFor: tileFor,
+      printTilt: printTilt,
       shareOfCap: shareOfCap,
       describeImages: describeImages,
       buildExtractPrompt: buildExtractPrompt,
