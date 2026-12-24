@@ -4,12 +4,29 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Corkboard wine pairing</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src https://api.anthropic.com https://corkboard-wine-k7x2.netlify.app; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src https://api.anthropic.com https://corkboard-wine-k7x2.netlify.app; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="description" content="Photograph a restaurant wine list, say what you are eating, and get three wine picks. Free to try, with no account or key needed.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2315241E'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='%23C9A06C' stroke-width='3.5' stroke-dasharray='40 11' stroke-linecap='round' transform='rotate(-60 16 16)'/%3E%3C/svg%3E">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F3F5EF" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0F1D18" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Corkboard">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="canonical" href="https://wownicko123.github.io/corkboard/">
+<meta property="og:title" content="Corkboard wine pairing">
+<meta property="og:description" content="Photograph a restaurant wine list, say what you are eating, and get three wine picks.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://wownicko123.github.io/corkboard/">
+<meta property="og:image" content="https://wownicko123.github.io/corkboard/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Corkboard. Photograph the wine list. Get three picks for your meal.">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Besley:wght@500..700&display=swap" rel="stylesheet">
@@ -78,6 +95,9 @@
       <p class="sub">Handwritten, laminated, several pages long. Add up to 3 photos.</p>
     </div>
 
+    <!-- "Tonight's list is still here": filled by app.js when a list read in the last few hours is kept on this device -->
+    <section class="saved-list" id="savedList" aria-labelledby="savedListTitle" hidden></section>
+
     <div id="captureArea">
       <div class="capture-row" id="captureRow">
         <label class="capture-zone" id="cameraZone" for="cameraInput">
@@ -97,6 +117,8 @@
 
     <!-- Chosen photos: app.js renders .photo-thumb items here -->
     <div class="photo-strip" id="photoStrip" aria-live="polite" hidden></div>
+    <!-- Hints about dark, blurry or small photos (app.js). Stays in the page while empty so screen readers announce it -->
+    <div class="photo-notes" id="photoNotes" role="status"></div>
 
     <div class="capture-alt">
       <label class="link-btn" id="filesZone" for="filesInput">Browse files instead</label>
@@ -171,6 +193,11 @@
       <span>Free scans run on a low-cost Claude model and are limited each day.</span>
       <button type="button" class="link-btn" id="moreWays">Other ways to scan</button>
     </div>
+    <div class="install-hint" id="installHint" hidden>
+      <p id="installText">Add Corkboard to your home screen: tap Share, then Add to Home Screen.</p>
+      <button type="button" class="btn-ghost" id="installBtn" hidden>Install app</button>
+      <button type="button" class="link-btn" id="installDismiss">Dismiss</button>
+    </div>
     <div class="key-status" id="keyStatus" hidden>
       <span id="keyStatusText"></span>
       <button type="button" class="link-btn" id="keyChange">Change key</button>
@@ -178,7 +205,7 @@
     </div>
     <details class="privacy" id="privacyNote">
       <summary>How your photo is handled</summary>
-      <p>Free scans send your photos and dish to Corkboard's small scanner service, which passes them to Anthropic's Claude to read the list and suggest wines. Corkboard does not store them. To limit misuse, the scanner counts requests per network address each day using a scrambled code, not the address itself. If you add your own API key, your photos go straight from your browser to Anthropic instead. Your key and saved picks are stored in this browser on this device only.</p>
+      <p>Free scans send your photos and dish to Corkboard's small scanner service, which passes them to Anthropic's Claude to read the list and suggest wines. Corkboard does not store them. To limit misuse, the scanner counts requests per network address each day using a scrambled code, not the address itself. If you add your own API key, your photos go straight from your browser to Anthropic instead. The list that was read, with your dish and the picks for it, is kept on this device for a few hours so you can come back to it, and your photos are not kept. Your key and saved picks are stored in this browser on this device only.</p>
     </details>
   </footer>
 </div>
@@ -187,7 +214,9 @@
 <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
 <script src="js/byok.js"></script>
+<script src="js/install.js"></script>
 <script src="js/ai.js"></script>
+<script src="js/photo-check.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

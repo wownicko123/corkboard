@@ -23,6 +23,11 @@
   // which leaves "Open in Claude" and the visitor's own key as the ways to scan.
   var FREE_API = 'https://corkboard-wine-k7x2.netlify.app/api/scan';
   var API_VERSION = '2023-06-01';
+  // Set to true to let the free scanner's model think (at low effort) before it pairs wines. Slower and
+  // costs more of the site's credits, so it stays off unless the better picks prove worth it.
+  var HOSTED_PAIR_THINK = false;
+  var PAIR_OPENING = "You are Corkboard's resident sommelier";
+  var FREE_LEFT_NAME = 'corkboard_free_left';
   // Which Claude model answers. "fast" is the default; the visitor can switch in the key card.
   // Check https://docs.claude.com/en/docs/about-claude/models before changing these ids.
   // Both models think before answering unless told otherwise, and thinking counts toward max_tokens,
@@ -147,6 +152,27 @@
   }
 
   /* ------------------------------------------------------------------ the free scanner (no key) */
+  // The footer says how many free scans are left, when the scanner has told us today (UTC).
+  var freeText = null;          // the footer sentence's element
+  var freeDefault = '';         // its original wording
+  function utcDay() { return new Date().toISOString().slice(0, 10); }
+  function knownReads() {
+    try {
+      var saved = JSON.parse(read(FREE_LEFT_NAME));
+      return saved && saved.day === utcDay() && typeof saved.reads === 'number' && saved.reads >= 0 ? Math.floor(saved.reads) : null;
+    } catch (e) { return null; }
+  }
+  function showFreeLeft(reads) {
+    if (!freeText) return;
+    freeText.textContent = reads === null ? freeDefault
+      : reads === 0 ? 'No free scans left today. They reset at midnight UTC.'
+        : reads + (reads === 1 ? ' free scan' : ' free scans') + ' left today.';
+  }
+  function rememberReads(reads) {
+    if (typeof reads !== 'number' || !(reads >= 0)) return;
+    write(FREE_LEFT_NAME, JSON.stringify({ day: utcDay(), reads: reads }));
+    showFreeLeft(reads);        // shown even when storage is blocked
+  }
   var OTHER_WAYS = ' To keep going now, open Corkboard in Claude or add your own API key under "Other ways to scan".';
   function revealOtherWays() { var c = document.getElementById('keyCard'); if (c) c.hidden = false; }
 
@@ -161,13 +187,15 @@
         var type = /^image\/(jpeg|png|webp)$/.test(blobs[i].type) ? blobs[i].type : 'image/jpeg';
         images.push({ media_type: type, data: await blobToBase64(blobs[i]) });
       }
+      var payload = images.length ? { prompt: input, images: images } : { prompt: input };
+      if (HOSTED_PAIR_THINK && input.indexOf(PAIR_OPENING) === 0) payload.think = true;
       var response;
       try {
         response = await window.fetch(FREE_API, {
           method: 'POST',
           signal: opts.signal,
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(images.length ? { prompt: input, images: images } : { prompt: input })
+          body: JSON.stringify(payload)
         });
       } catch (err) {
         if ((err && err.name === 'AbortError') || (opts.signal && opts.signal.aborted)) throw fail('cancelled');
@@ -175,6 +203,9 @@
       }
       var data = null;
       try { data = await response.json(); } catch (err) { data = null; }
+      var left = data && data.left ? data.left.reads : null;
+      if (response.ok) rememberReads(left);       // counted by the scanner even if the visitor has since cancelled
+      else if (response.status === 429 && data && data.error === 'daily_limit') rememberReads(data.scope === 'visitor' ? 0 : left);
       if (opts.signal && opts.signal.aborted) throw fail('cancelled');
       if (!response.ok) {
         var code = data && data.error;
@@ -300,6 +331,12 @@
   }
   if (removeBtn) {
     removeBtn.addEventListener('click', function () { remove(KEY_NAME); window.location.reload(); });
+  }
+
+  freeText = document.querySelector('#freeStatus > span');
+  if (freeText) {
+    freeDefault = freeText.textContent;
+    showFreeLeft(knownReads());
   }
 
   var moreBtn = document.getElementById('moreWays');

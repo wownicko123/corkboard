@@ -53,6 +53,7 @@
   /* two small marks, used as masks so they take their colour from the tokens above */
   --icon-done: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cmask id='m'%3E%3Crect width='20' height='20' fill='white'/%3E%3Cpath d='M5.800 10.400l3 3 5.400-6' fill='none' stroke='black' stroke-width='2.200' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3Ccircle cx='10' cy='10' r='10' mask='url(%23m)'/%3E%3C/svg%3E");
   --icon-glass: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.500' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 1.500h8c0 4.200-1.300 6.500-4 6.500S4 5.700 4 1.500zM8 8v6M5 14.250h6'/%3E%3C/svg%3E");
+  --icon-share: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.750' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2'/%3E%3C/svg%3E");
 }
 
 /* ---------- 0b. Dark (dim dining room): tokens only, written twice on purpose ---------- */
@@ -339,6 +340,18 @@ claude-header{
 .sub{ color: var(--ink-soft); max-width: 34rem; }
 
 /* ---------- 7. Capture ---------- */
+/* a list read earlier tonight, offered again above the camera */
+.saved-list{
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: var(--s-3) var(--s-4) var(--s-4);
+  border: 1.5px solid var(--bottle);
+  border-radius: var(--r-control);
+  background: var(--bottle-wash);
+}
+.saved-list h3{ font-size: var(--t-md); }
+.saved-list .result-actions{ padding-top: var(--s-2); }
 .capture-row{ display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-3); }
 .capture-zone{
   display: flex;
@@ -415,6 +428,17 @@ claude-header{
   font-weight: 700;
   line-height: 1.15;
   text-align: center;
+}
+.issue-tag{ background: var(--cork); color: var(--on-cork); }
+.photo-thumb.has-issue img{ border: 2px solid var(--cork); }
+.photo-notes{ display: flex; flex-direction: column; gap: var(--s-2); }
+.photo-notes:empty{ margin-top: calc(-1 * var(--s-4)); }   /* cancels the column gap; display:none would mute the live region */
+.photo-notes p{
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-control);
+  background: var(--cork-wash);
+  font-size: var(--t-sm);
+  line-height: 1.4;
 }
 .photo-add{
   display: grid;
@@ -735,6 +759,31 @@ textarea:focus-visible{ border-color: var(--claret-text); outline-offset: 0; }
 .badge.value{ background: var(--cork); color: var(--on-cork); }
 .result-card > h3{ padding-top: var(--s-2); }
 .result-card > h3:first-child{ padding-top: var(--pad); }
+/* Share is a quiet mark beside the wine name, on result cards and saved picks, so the row of buttons below stays as it was */
+.pick-head{ display: flex; align-items: flex-start; gap: var(--s-2); }
+.pick-head > h3{ flex: 1 1 0; min-width: 0; padding-top: .5625rem; }
+.pick-head > .share-btn{ flex: none; margin-inline-end: -.625rem; }   /* the glyph, not its 44px target, lines up with the text edge */
+.share-btn{
+  display: grid;
+  place-items: center;
+  width: var(--tap);
+  height: var(--tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink);
+  cursor: pointer;
+}
+.share-btn::before{
+  content: "";
+  width: 1.375rem;
+  height: 1.375rem;
+  background: currentColor;
+  -webkit-mask: var(--icon-share) center / contain no-repeat;
+  mask: var(--icon-share) center / contain no-repeat;
+}
+.share-btn:active{ transform: scale(.94); }
 /* vintage and region on the left, a dot leader, the price on the right: one line of a wine list.
    When the two cannot share a line the price drops below and its leader runs the full width. */
 .result-card > .wine-meta{ flex: 0 1 auto; }
@@ -900,6 +949,9 @@ details[open] > summary::after{ transform: translateY(2px) rotate(-135deg); }
 .history-item .icon-btn{ padding-inline: var(--s-2); }   /* four buttons share one row at 320px */
 .history-item .icon-btn[aria-label="Move down"] + .icon-btn{ margin-inline-start: auto; }
 
+.backup-actions{ padding-top: var(--s-4); border-top: 1px solid var(--rule); }
+.backup-actions > *{ flex: 1 1 auto; }
+
 /* ---------- 17. Toasts: fixed above the bottom safe area ---------- */
 .toast-region{
   position: fixed;
@@ -1001,3 +1053,15 @@ a.btn-primary{ text-align: center; text-decoration: none; margin-top: var(--s-4)
   padding-block: var(--s-3);
   border-top: 1px solid var(--rule);
 }
+
+/* ---------- Install hint (standalone website only) ---------- */
+.install-hint{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-4);
+  padding-block: var(--s-3);
+  border-top: 1px solid var(--rule);
+}
+.install-hint p{ flex: 1 1 14rem; min-width: 0; line-height: 1.5; }
+.install-hint .btn-ghost{ width: auto; min-height: var(--tap); padding-block: var(--s-2); }

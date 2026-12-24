@@ -14,6 +14,11 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   const MAX_PHOTOS = 3;
   const PICKS_KEY = 'corkboard_saved_picks';       // same key as the previous version: old picks keep loading
   const SESSION_KEY = 'corkboard_session_v1';      // in-progress state for this tab (never photos)
+  const SITE_URL = 'https://wownicko123.github.io/corkboard/';
+  const LIST_KEY = 'corkboard_last_list_v1';       // the last list read, so it survives closing the page (never photos)
+  const LIST_TTL = 6 * 60 * 60 * 1000;             // how long that list is offered again
+  const MAX_PICKS = 200;                           // saving and restoring stop here; a longer stored list is left alone
+  const MAX_BACKUP_BYTES = 2 * 1024 * 1024;
   const OLD_NO_DISH = 'no specific dish given - general dinner';   // placeholder the previous version stored for an empty dish
   const TIP_URL = /^https:\/\/\S+$/i.test(String(COFFEE_URL)) ? String(COFFEE_URL) : '';
 
@@ -67,6 +72,10 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   }
   function writeStore(area, key, value) {
     try { window[area].setItem(key, value); return true; } catch (err) { return false; }
+  }
+
+  function dropStore(area, key) {
+    try { window[area].removeItem(key); return true; } catch (err) { return false; }
   }
 
   /* ------------------------------------------------------------------ currency */
@@ -184,12 +193,14 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     picksCount: $('picksCount'),
     tipLink: $('tipLink'),
     step1: $('step1'),
+    savedList: $('savedList'),
     captureArea: $('captureArea'),
     cameraInput: $('cameraInput'),
     libraryInput: $('libraryInput'),
     filesInput: $('filesInput'),
     photoStrip: $('photoStrip'),
     sampleBtn: $('sampleBtn'),
+    photoNotes: $('photoNotes'),
     toStep2: $('toStep2'),
     readStatus: $('readStatus'),
     dish: $('mealInput'),
@@ -207,13 +218,14 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   const ui = { step: 1, picksOpen: false };
   const form = { prefs: new Set(), budget: 'any', verbosity: 'full' };
 
-  let photos = [];                 // { id, blob, url, sample }
+  let photos = [];                 // { id, blob, url, sample, issue }
   let photoSeq = 0;
   let pendingAdds = 0;             // files still being checked
   let addChain = Promise.resolve();
   let lastSource = 'library';      // which picker the "add another page" tile opens
 
   let read = null;                 // list reading job: { id, status: 'busy'|'done'|'error', ... } for the current photos
+  let offeringList = false;        // step 1 shows "Tonight's list is still here"; decided once, at boot
   let run = null;                  // pairing in flight: { phase: 'reading'|'pairing', ctl }
   let results = null;              // last recommendations: { key, readId, dish, recommendations, note }
   let lastError = null;            // error shown in step 3: { message, retryable, backTo }
@@ -372,7 +384,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   }
 
   async function addFiles(files, source) {
-    const skipped = [], broken = [];
+    const skipped = [], broken = [], fresh = [];
     let added = 0, overflow = 0;
     for (const file of files) {
       try {
@@ -382,6 +394,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
         if (!photo) { broken.push(file); continue; }
         if (photos.length >= MAX_PHOTOS) { URL.revokeObjectURL(photo.url); overflow++; continue; }
         photos.push(photo);
+        fresh.push(photo);
         added++;
       } finally {
         pendingAdds = Math.max(0, pendingAdds - 1);
@@ -389,6 +402,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     }
     if (added) { lastSource = source === 'camera' ? 'camera' : 'library'; photosChanged(); }
     else syncNextButton();
+    fresh.forEach(checkPhoto);
     if (overflow) toast('Only ' + MAX_PHOTOS + ' photos fit. Remove one to add another.');
     if (broken.length === 1) toast("Couldn't open \u201c" + shortName(broken[0]) + '\u201d as a photo. Try a JPEG or PNG.');
     else if (broken.length > 1) toast("Couldn't open " + broken.length + ' of those as photos. Try JPEG or PNG.');
@@ -431,7 +445,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     strip.textContent = '';
     photos.forEach((photo, i) => {
       const n = i + 1;
-      strip.append(el('figure', { class: 'photo-thumb' }, [
+      strip.append(el('figure', { class: 'photo-thumb', 'data-photo': photo.id }, [
         el('img', { src: photo.url, alt: 'Wine list photo ' + n, draggable: 'false' }),
         photo.sample ? el('figcaption', { class: 'sample-tag' }, ['Sample list']) : null,
         button('photo-remove', '\u00d7', () => removePhoto(photo.id), { 'aria-label': 'Remove photo ' + n })
@@ -443,6 +457,45 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     }
     strip.hidden = photos.length === 0;
     syncNextButton();
+    renderSavedList();
+    renderPhotoNotes();
+  }
+
+  /* A gentle hint when a photo looks hard to read (js/photo-check.js, optional). It never blocks anything. */
+  const PHOTO_ISSUES = {
+    dark: { tag: 'Dark', note: 'That photo looks dark. A brighter shot reads more reliably.' },
+    blurry: { tag: 'Blurry', note: 'That photo looks blurry. Hold steady and retake it if the names are hard to read.' },
+    small: { tag: 'Small', note: 'That photo is small. Get closer so the names are readable.' }
+  };
+
+  function checkPhoto(photo) {
+    const checker = window.CorkPhotoCheck;
+    if (!checker || typeof checker.assess !== 'function') return;
+    Promise.resolve().then(() => checker.assess(photo.blob)).then((res) => {
+      if (!res || res.ok !== false || !Object.prototype.hasOwnProperty.call(PHOTO_ISSUES, res.issue)) return;
+      photo.issue = res.issue;
+      if (photos.indexOf(photo) !== -1) renderPhotoNotes();        // it may have been removed in the meantime
+    }).catch(() => { /* only a hint: carry on without it */ });
+  }
+
+  // Marks thumbnails in place, so keyboard focus in the strip is kept, and shows each kind of note once.
+  // #photoNotes is a polite live region, so it is only touched when its text changes.
+  function renderPhotoNotes() {
+    const notes = [];
+    photos.forEach((photo) => {
+      const issue = PHOTO_ISSUES[photo.issue];
+      if (!issue) return;
+      if (notes.indexOf(issue.note) === -1) notes.push(issue.note);
+      const thumb = dom.photoStrip.querySelector('[data-photo="' + photo.id + '"]');
+      if (!thumb || thumb.classList.contains('has-issue')) return;
+      thumb.classList.add('has-issue');
+      // Read with its photo, but not announced by the strip's own live region: the note below already is.
+      thumb.append(el('figcaption', { class: 'sample-tag issue-tag', 'aria-live': 'off' }, [issue.tag]));
+    });
+    const box = dom.photoNotes;
+    if (!box || Array.prototype.map.call(box.children, (p) => p.textContent).join('\n') === notes.join('\n')) return;
+    box.textContent = '';
+    notes.forEach((note) => box.append(el('p', null, [note])));
   }
 
   function wireCapture() {
@@ -757,6 +810,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
         }
         job.status = 'done';
         job.wines = wines;
+        job.readAt = Date.now();
         job.truncated = !!(res && res.truncated);
         job.pagesRead = Number(res && res.pagesRead) > 0 ? Math.floor(Number(res.pagesRead)) : photoCount;
       })
@@ -1008,6 +1062,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     }
     if (results.note) box.append(el('p', { class: 'notice' }, [results.note]));
 
+    const dish = results.dish;
     results.recommendations.forEach((rec) => {
       const meta = [rec.vintage, regionFor(rec)].filter(Boolean).join(' \u00b7 ');
       const price = el('p', { class: 'price' }, []);
@@ -1027,7 +1082,10 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
 
       box.append(el('article', { class: 'result-card' }, [
         el('div', { class: 'badge ' + badgeClass(rec.profile) }, [rec.profile || 'Pick']),
-        el('h3', null, [rec.wine]),
+        el('div', { class: 'pick-head' }, [
+          el('h3', null, [rec.wine]),
+          shareButton(rec.wine, () => shareText(withDish(dish, recLine(rec)), 'Pick copied.'))
+        ]),
         meta ? el('p', { class: 'wine-meta' }, [meta]) : null,
         price,
         el('p', { class: 'reason' }, [rec.reason]),
@@ -1038,6 +1096,13 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
         ])
       ]));
     });
+
+    const shown = results;
+    if (shown.recommendations.length > 1) {
+      box.append(button('btn-ghost', 'Share these picks', () => shareText(
+        [shown.dish ? 'Wine picks with ' + oneLine(shown.dish) + ':' : 'Wine picks from tonight\'s list:']
+          .concat(shown.recommendations.map(recLine)).join('\n'), 'Picks copied.')));
+    }
 
     const rows = list.wines.map((w) => el('tr', null, [
       el('td', null, [w.name]), el('td', null, [w.vintage]), el('td', null, [w.price]), el('td', null, [w.glassPrice])
@@ -1072,7 +1137,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     goToStep(1);
   }
 
-  /* ------------------------------------------------------------------ copy */
+  /* ------------------------------------------------------------------ copy and share */
 
   function legacyCopy(text) {
     try {
@@ -1089,13 +1154,14 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   }
 
   // Runs inside the click handler, as the host frame requires for clipboard writes.
-  function copyText(text) {
+  function copyText(text, okMessage, failMessage) {
+    const done = okMessage || 'Name copied.';
     let settled = false;
-    const ok = () => { if (!settled) { settled = true; toast('Name copied.'); } };
+    const ok = () => { if (!settled) { settled = true; toast(done); } };
     const fail = () => {
       if (settled) return;
       settled = true;
-      toast(legacyCopy(text) ? 'Name copied.' : "Couldn't copy here. Press and hold the name to copy it.");
+      toast(legacyCopy(text) ? done : failMessage || "Couldn't copy here. Press and hold the name to copy it.");
     };
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -1105,6 +1171,42 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     } catch (err) { /* fall through to the older way */ }
     fail();
   }
+
+  const oneLine = (text) => str(text).replace(/\s+/g, ' ');
+
+  // "Safe Bet: Pinot Noir 2020, £62 on the list. Why it suits the dish." Parts that are not known are left out.
+  function pickLine(p) {
+    const name = oneLine(nameWithVintage(p.wine, p.vintage));
+    const why = oneLine(p.why);
+    return (p.profile ? oneLine(p.profile) + ': ' : '') + name + (p.price ? ', ' + oneLine(p.price) + ' on the list' : '') + '.'
+      + (why ? ' ' + why : '');
+  }
+
+  const menuPrice = (rec) => rec.price || (rec.glassPrice ? rec.glassPrice + ' a glass' : '');
+  const recLine = (rec) => pickLine({ profile: rec.profile, wine: rec.wine, vintage: rec.vintage, price: menuPrice(rec), why: rec.reason });
+  const withDish = (dish, line) => (dish ? 'With ' + oneLine(dish) + ': ' : '') + line;
+
+  // Opens the phone's share sheet on the public website. The frame inside Claude refuses it, so there (and in any
+  // browser without it) the same text is copied instead. Runs inside the click handler, as both need a tap.
+  function shareText(text, copiedMessage) {
+    const full = STANDALONE ? text + '\nFound with Corkboard: ' + SITE_URL : text;
+    const copy = () => copyText(full, copiedMessage, "Couldn't share or copy here.");
+    const data = { text: full };
+    try {
+      if (STANDALONE && typeof navigator.share === 'function'
+        && (typeof navigator.canShare !== 'function' || navigator.canShare(data))) {
+        navigator.share(data).then(() => {}, (err) => {
+          // AbortError: the viewer closed the sheet. InvalidStateError: a sheet is already open. Neither is a fault.
+          if (!err || (err.name !== 'AbortError' && err.name !== 'InvalidStateError')) copy();
+        });
+        return;
+      }
+    } catch (err) { /* fall through to copying */ }
+    copy();
+  }
+
+  // The glyph is drawn by the stylesheet.
+  const shareButton = (wine, onclick) => button('share-btn', '', onclick, { 'aria-label': 'Share ' + wine, title: 'Share' });
 
   /* ------------------------------------------------------------------ saved picks */
 
@@ -1120,6 +1222,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       vintage: str(raw.vintage, 30),
       dish: dish,
       priceOnMenu: str(raw.priceOnMenu, 80),
+      profile: str(raw.profile, 40),              // role and reason are kept for sharing; picks saved earlier have neither
+      reason: str(raw.reason, 1200),
       description: str(raw.description, 600),
       priceRange: str(raw.priceRange, 200),
       whereToBuy: str(raw.whereToBuy, 300),
@@ -1143,8 +1247,9 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   }
 
   function storePicks() {
-    writeStore('localStorage', PICKS_KEY, JSON.stringify(picks));   // when this fails the in-memory copy still backs the UI
+    const kept = writeStore('localStorage', PICKS_KEY, JSON.stringify(picks));   // when this fails the in-memory copy still backs the UI
     syncPicksCount();
+    return kept;
   }
 
   function syncPicksCount() {
@@ -1188,9 +1293,10 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
 
   function savePick(rec) {
     if (!results || findSaved(rec)) { syncSaveButtons(); return; }
+    if (picks.length >= MAX_PICKS) { toast('My picks is full. Remove one to save another.'); return; }
     const pick = cleanPick({
       id: newId('p'), wine: rec.wine, vintage: rec.vintage, dish: results.dish,
-      priceOnMenu: rec.price || (rec.glassPrice ? rec.glassPrice + ' a glass' : ''),
+      priceOnMenu: menuPrice(rec), profile: rec.profile, reason: rec.reason,
       savedAt: new Date().toISOString()
     });
     picks.unshift(pick);
@@ -1252,7 +1358,11 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       const buy = [retailText(pick.priceRange), str(pick.whereToBuy).replace(/\.$/, '')].filter(Boolean).join(' \u00b7 ');
       const waiting = enriching.has(pick.id);
       box.append(el('article', { class: 'history-item' }, [
-        el('h3', null, [pick.wine]),
+        el('div', { class: 'pick-head' }, [
+          el('h3', null, [pick.wine]),
+          shareButton(pick.wine, () => shareText(withDish(pick.dish, pickLine({ profile: pick.profile, wine: pick.wine,
+            vintage: pick.vintage, price: pick.priceOnMenu, why: pick.reason || pick.description })), 'Pick copied.'))
+        ]),
         meta ? el('p', { class: 'pick-meta' }, [meta]) : null,
         pick.description ? el('p', { class: 'reason' }, [pick.description]) : null,
         buy ? el('p', { class: 'pick-meta' }, [buy])
@@ -1265,6 +1375,12 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
         ])
       ]));
     });
+    if (STANDALONE) {
+      box.append(el('div', { class: 'result-actions backup-actions' }, [
+        picks.length ? button('icon-btn', 'Save a backup', saveBackup) : null,
+        button('icon-btn', 'Restore from a backup', () => backupInput().click())
+      ]));
+    }
     const backLabel = ui.step === 3 && (results || run || lastError) ? 'Back to your pairing'
       : ui.step >= 2 && hasList() ? 'Back to your meal' : 'Back to scanning';
     box.append(button('btn-ghost', backLabel, closePicks));
@@ -1327,6 +1443,80 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     if (nextBtn && !nextBtn.disabled) nextBtn.focus();
   }
 
+  /* ------------------------------------------------------------------ backup of saved picks (public website only) */
+
+  function saveBackup() {
+    try {
+      const data = { app: 'corkboard', kind: 'picks', version: 1, savedAt: new Date().toISOString(), picks: picks };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+      const link = el('a', { href: url, download: 'corkboard-picks.json', hidden: true }, []);
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);     // some phones read the file only after the viewer confirms
+    } catch (err) { toast("Couldn't save a backup in this browser."); }
+  }
+
+  // Kept outside the picks view, so redrawing that view while the file picker is open does not lose the answer.
+  let backupPicker = null;
+  function backupInput() {
+    if (!backupPicker) {
+      backupPicker = el('input', { type: 'file', id: 'backupInput', class: 'visually-hidden', accept: '.json,application/json',
+        tabindex: '-1', 'aria-hidden': 'true' }, []);
+      backupPicker.addEventListener('change', () => {
+        const file = backupPicker.files && backupPicker.files[0];
+        if (file) restoreBackup(file).then((message) => { backupPicker.value = ''; toast(message); });
+      });
+      document.body.append(backupPicker);
+    }
+    return backupPicker;
+  }
+
+  // Only plain text and numbers count as field values; cleanPick() then trims them and drops every unknown field.
+  function pickFromBackup(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const plain = {};
+    Object.keys(raw).forEach((key) => {
+      if (key !== '__proto__' && (typeof raw[key] === 'string' || typeof raw[key] === 'number')) plain[key] = raw[key];
+    });
+    const pick = cleanPick(plain);
+    return pick && { pick: pick, hasId: !!str(plain.id) };
+  }
+
+  // Merges a backup into the saved picks and resolves to the sentence to show. Picks already here are left as they are.
+  async function restoreBackup(file) {
+    const NOT_OURS = 'That file is not a Corkboard backup';
+    let data = null;
+    try {
+      if (file.size > MAX_BACKUP_BYTES) return NOT_OURS;
+      data = JSON.parse(await file.text());
+    } catch (err) { return NOT_OURS; }
+    if (!data || data.app !== 'corkboard' || data.kind !== 'picks' || data.version !== 1 || !Array.isArray(data.picks)) return NOT_OURS;
+    const found = data.picks.map(pickFromBackup).filter(Boolean);
+    if (!found.length) return data.picks.length ? NOT_OURS : 'That backup has no picks in it';
+
+    const ids = new Set(picks.map((p) => p.id));
+    const same = (a, b) => a.wine === b.wine && a.vintage === b.vintage && a.dish === b.dish && a.savedAt === b.savedAt;
+    let added = 0, noRoom = 0;
+    found.forEach((item) => {
+      const pick = item.pick;
+      if (ids.has(pick.id) || (!item.hasId && picks.some((p) => same(p, pick)))) return;
+      if (picks.length >= MAX_PICKS) { noRoom++; return; }
+      ids.add(pick.id);
+      picks.push(pick);
+      added++;
+    });
+    const kept = added ? storePicks() : true;
+    if (added && ui.picksOpen) {
+      refreshPicks();
+      const again = dom.results.querySelector('.backup-actions button:last-child');
+      if (again && (!document.activeElement || document.activeElement === document.body)) again.focus({ preventScroll: true });
+    }
+    if (!added) return noRoom ? 'My picks is full, so nothing was restored' : 'Those picks are already here';
+    return plural(added, 'pick') + ' restored' + (noRoom ? '. My picks is full, so ' + noRoom + ' did not fit' : '')
+      + (kept ? '' : ', but this browser could not store them for next time');
+  }
+
   /* ------------------------------------------------------------------ chips and toggles */
 
   function syncPressed(container, isOn) {
@@ -1382,7 +1572,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       verbosity: form.verbosity,
       photoCount: photos.length,                  // a number only: photos themselves are never stored
       read: read && read.status === 'done'
-        ? { id: read.id, wines: read.wines, truncated: read.truncated, pagesRead: read.pagesRead } : null,
+        ? { id: read.id, readAt: read.readAt, wines: read.wines, truncated: read.truncated, pagesRead: read.pagesRead } : null,
       results: results
         ? { key: results.key, readId: results.readId, dish: results.dish, recommendations: results.recommendations, note: results.note } : null
     };
@@ -1393,6 +1583,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     clearTimeout(persistTimer);
     persistTimer = 0;
     try { writeStore('sessionStorage', SESSION_KEY, JSON.stringify(snapshot())); } catch (err) { /* state stays in memory */ }
+    storeList();
   }
   function persistSoon() {
     if (!persistTimer) persistTimer = setTimeout(persist, 400);
@@ -1410,7 +1601,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       const wines = cleanWines(data.read.wines);
       if (wines.length) {
         read = { id: str(data.read.id, 60) || newId('r'), status: 'done', ctl: null, stage: 'reading', winesSoFar: wines.length,
-          wines: wines, truncated: !!data.read.truncated, pagesRead: Math.max(0, Math.floor(Number(data.read.pagesRead)) || 0),
+          readAt: Number(data.read.readAt) || 0, wines: wines, truncated: !!data.read.truncated, pagesRead: Math.max(0, Math.floor(Number(data.read.pagesRead)) || 0),
           error: null, promise: null };
       }
     }
@@ -1430,6 +1621,82 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       toast('The page reloaded, so your photos need adding again.');
     }
     return true;
+  }
+
+  /* ------------------------------------------------------------------ tonight's list, kept after the page is closed */
+
+  // A read time in the future means the device clock moved: treat it like an expired one.
+  const isFresh = (readAt) => readAt > 0 && readAt <= Date.now() + 60000 && Date.now() - readAt < LIST_TTL;
+
+  // The saved list as a restore()-able snapshot, or null. Anything expired or unreadable is deleted on the way.
+  function loadList() {
+    const raw = readStore('localStorage', LIST_KEY);
+    if (raw == null) return null;
+    try {
+      const data = JSON.parse(raw);
+      if (data && data.v === 1 && data.read && isFresh(Number(data.read.readAt)) && cleanWines(data.read.wines).length) return data;
+    } catch (err) { /* unreadable: deleted below */ }
+    dropStore('localStorage', LIST_KEY);
+    return null;
+  }
+
+  // Runs with every persist(), so the dish, the preferences and the last results are kept along with the list.
+  // While a new list is being scanned the previous one stays put, and is replaced once the new one has been read.
+  function storeList() {
+    if (!read || read.status !== 'done' || !isFresh(read.readAt)) return;
+    const saved = loadList();
+    if (saved && Number(saved.read.readAt) > read.readAt) return;     // another tab has read a newer list
+    try { writeStore('localStorage', LIST_KEY, JSON.stringify(snapshot())); } catch (err) { /* only this tab keeps it */ }
+  }
+
+  function agoText(readAt) {
+    const mins = Math.floor(Math.max(0, Date.now() - readAt) / 60000);
+    if (mins < 1) return 'just now';
+    return mins < 60 ? plural(mins, 'minute') + ' ago' : plural(Math.floor(mins / 60), 'hour') + ' ago';
+  }
+
+  function renderSavedList() {
+    const box = dom.savedList;
+    if (!box) return;
+    const data = offeringList && !read && !photos.length ? loadList() : null;
+    box.textContent = '';
+    box.hidden = !data;
+    if (!data) return;
+    box.append(
+      el('h3', { id: 'savedListTitle' }, ["Tonight's list is still here"]),
+      el('p', { class: 'list-meta' }, [plural(cleanWines(data.read.wines).length, 'wine') + ', read ' + agoText(Number(data.read.readAt))]),
+      el('div', { class: 'result-actions' }, [
+        button('btn-save', 'Use this list', useSavedList),
+        button('icon-btn', 'Forget it', forgetSavedList)
+      ])
+    );
+  }
+
+  function useSavedList() {
+    if (pendingAdds) { toast('Still adding your photo. Try again in a moment.'); return; }
+    const data = loadList();
+    if (!data) {
+      toast('That list is no longer kept. Scan it again to carry on.');
+      renderSavedList();
+      focusNode($('step1Title'));
+      return;
+    }
+    const typed = dom.dish.value.trim() ? snapshot() : null;          // a dish typed since then wins over the saved one
+    offeringList = false;
+    form.prefs.clear();
+    restore(Object.assign({}, data, { step: 2, picksOpen: false, photoCount: 0 },
+      typed ? { dish: typed.dish, prefs: typed.prefs, budget: typed.budget, verbosity: typed.verbosity } : {}));
+    syncForm();
+    renderSavedList();
+    goToStep(2);
+  }
+
+  function forgetSavedList() {
+    offeringList = false;
+    dropStore('localStorage', LIST_KEY);
+    renderSavedList();
+    toast('List forgotten.');
+    focusNode($('step1Title'));
   }
 
   /* ------------------------------------------------------------------ ambient glow */
@@ -1563,6 +1830,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       try { restore(JSON.parse(readStore('sessionStorage', SESSION_KEY) || 'null')); } catch (err) { /* start fresh */ }
     }
 
+    offeringList = !!loadList() && !read;        // loadList also clears out an expired list
+
     if (dom.tipLink) {
       if (TIP_URL) { dom.tipLink.href = TIP_URL; dom.tipLink.hidden = false; }
       else dom.tipLink.hidden = true;
@@ -1579,7 +1848,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     dom.toStep3.addEventListener('click', () => { runPairing(); });
 
     window.addEventListener('pagehide', persist);
-    document.addEventListener('visibilitychange', () => { if (document.hidden) persist(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) persist(); else renderSavedList(); });
     window.addEventListener('storage', (e) => {
       if (e.key !== PICKS_KEY) return;           // picks changed in another tab
       if (e.newValue == null) picks = []; else loadPicks();
