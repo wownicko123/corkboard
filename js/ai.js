@@ -324,6 +324,20 @@
   /* ------------------------------------------------------------------------------------------------
    * Wines: normalising rows and merging duplicates
    * ---------------------------------------------------------------------------------------------- */
+  // Half bottles and magnums have keys of their own, so that the model never has to squeeze one into the glass or the
+  // bottle price. They are shown, with their size, only when the wine is not sold by the ordinary bottle.
+  function pricesOf(obj, currencyHint) {
+    var read = function (keys) { return applyCurrencyHint(pickField(obj, keys, CONFIG.text.price), currencyHint); };
+    var bottle = read(['p', 'price', 'bottle', 'bottlePrice']), glass = read(['g', 'glassPrice', 'glass']);
+    var sizes = [[read(['h', 'half']), '37.5cl'], [read(['m', 'magnum']), '150cl']].filter(function (s) { return s[0]; });
+    sizes.forEach(function (s) {                 // one printed price written under two keys belongs to the size
+      if (glass && priceKey(glass) === priceKey(s[0])) glass = '';
+      if (bottle && priceKey(bottle) === priceKey(s[0])) bottle = '';
+    });
+    if (!bottle && sizes.length) bottle = sizes[0][0] + (sizes[0][0].indexOf('(') === -1 ? ' (' + sizes[0][1] + ')' : '');
+    return { price: bottle, glassPrice: glass };
+  }
+
   // One model-written (or app-supplied) object -> a Wine, or null when it has no usable name.
   function toWine(obj, currencyHint) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
@@ -331,12 +345,13 @@
     var name = pickField(obj, ['n', 'name', 'wine'], T.name);
     if (!name || !/\p{L}.*\p{L}/u.test(name)) return null; // a name has letters: "12" or "---" is not a wine
     if (EXAMPLE_NAMES.indexOf(name) !== -1) return null;
+    var prices = pricesOf(obj, currencyHint);
     return {
       name: name,
       vintage: normVintage(pickField(obj, ['v', 'vintage', 'year'], T.vintage)),
       region: pickField(obj, ['r', 'region', 'appellation', 'country'], T.region),
-      price: applyCurrencyHint(pickField(obj, ['p', 'price', 'bottle', 'bottlePrice'], T.price), currencyHint),
-      glassPrice: applyCurrencyHint(pickField(obj, ['g', 'glassPrice', 'glass'], T.price), currencyHint),
+      price: prices.price,
+      glassPrice: prices.glassPrice,
       section: pickField(obj, ['s', 'section', 'category', 'heading'], T.section)
     };
   }
@@ -421,10 +436,23 @@
   var RE_SAYS_NO_LIST_B = /\b(?:can['\u2019]?t|cannot|can not|don['\u2019]t|do not|couldn['\u2019]t|could not|unable to|not able to)\s+(?:see|find|read|make out|identify)\b[^.\n]{0,40}\b(?:wine list|wine menu|wines?|list|text)\b/i;
 
   // The extraction answer -> { wines (not yet de-duplicated), sawEnd, more, noList, saysNoList }.
+  // The model copies the price headings before the first wine. It tends to take the first, lower column for the glass
+  // whatever stands above it, so when the headings name a half bottle and no glass, its glass prices are the half bottle's.
+  var RE_HEADINGS = /^[ \t>*-]*COLUMNS?[ \t]*:[ \t]*(.*)$/im;
+  var RE_GLASS_SIZE = /glass|verre|\bglas\b|calice|bicchiere|copa|ta\u00e7a|\b(?:100|125|150|175|187|200|250)\s*ml\b|\b(?:10|12|12[.,]5|15|17[.,]5|18|20|25)\s*cl\b/i;
+  var RE_HALF_SIZE = /37[.,]?5\s*cl|375\s*ml|\bhal(?:f|ves|be)\b|demi|\u00bd|\b1\/2\b|\bmezza\b|\bmedia\b/i;
+  function halvesNotGlasses(rest) {
+    var line = RE_HEADINGS.exec(rest), headings = line ? line[1] : '';
+    return RE_HALF_SIZE.test(headings) && !RE_GLASS_SIZE.test(headings);
+  }
+
   function parseWineReply(text, currencyHint) {
-    var scan = scanObjects(text), wines = [];
+    var scan = scanObjects(text), wines = [], halves = halvesNotGlasses(scan.rest);
+    scan.rest = scan.rest.replace(RE_HEADINGS, '');
     for (var i = 0; i < scan.objects.length; i++) {
-      var w = toWine(scan.objects[i], currencyHint);
+      var o = scan.objects[i];
+      if (halves && o && o.g) { o = Object.assign({}, o, { h: o.h || o.g }); delete o.g; }
+      var w = toWine(o, currencyHint);
       if (w) wines.push(w);
     }
     var end = RE_END.exec(scan.rest);
@@ -485,6 +513,88 @@
     return { hits: hits, words: words.length };
   }
 
+  // How to say it. Grapes, regions and a few houses an English speaker is likely to trip over, stressed part in capitals.
+  // A fixed list rather than a question to the model: asked, it answered for one wine in five and stressed some wrongly.
+  // Keys are fold()ed, "st" written out as "saint".
+  var SAY = (
+    'agiorgitiko=ah-yor-YEE-tee-koh|aglianico=al-YAH-nee-koh|albarino=al-ba-REEN-yoh|alentejo=ah-len-TAY-zhoo|' +
+    'aligote=al-ee-goh-TAY|alto adige=AL-toh AH-dee-jay|alvarinho=al-vah-REEN-yoh|amarone=am-uh-ROH-nay|' +
+    'amontillado=ah-mon-tee-YAH-doh|assyrtiko=ah-SEER-tee-koh|auslese=OWSS-lay-zuh|bairrada=by-RAH-dah|' +
+    'bandol=bon-DOL|barbaresco=bar-bah-RESS-koh|barbera=bar-BAIR-uh|barolo=bah-ROH-loh|barsac=bar-SACK|' +
+    'beaujolais=boh-zhuh-LAY|beaune=BONE|bierzo=bee-AIR-thoh|blanc de blancs=blon duh BLON|' +
+    'blanc de noirs=blon duh NWAR|bolgheri=BOL-gair-ee|bollinger=BOL-in-jer|bourgogne=boor-GON-yuh|brouilly=broo-YEE|' +
+    'brunello di montalcino=broo-NELL-oh dee mon-tal-CHEE-noh|brut=BROOT|cabernet franc=kab-er-nay FRON|' +
+    'cahors=kah-OR|cannonau=kan-oh-NOW|carignan=kah-reen-YON|carmenere=kar-muh-NAIR|cava=KAH-vah|chablis=shah-BLEE|' +
+    'chambolle musigny=shom-bol moo-zeen-YEE|chassagne montrachet=shah-san-yuh mon-rah-SHAY|' +
+    'chateauneuf du pape=shah-toh-nuhf doo PAP|chenin blanc=SHEN-in BLON|chianti=kee-AN-tee|' +
+    'chianti classico=kee-AN-tee KLASS-ee-koh|chinon=shee-NON|chiroubles=shee-ROOBL|cinsault=SAN-soh|' +
+    'clairette=klair-ET|condrieu=kon-dree-UH|corbieres=kor-BYAIR|cornas=kor-NASS|cote de beaune=koht duh BONE|' +
+    'cote de brouilly=koht duh broo-YEE|cote de nuits=koht duh NWEE|cote rotie=koht roh-TEE|' +
+    'cotes de provence=koht duh pro-VONSS|cotes du rhone=koht doo ROHN|cremant=kray-MON|' +
+    'crozes hermitage=krohz air-mee-TAHZH|d yquem=dee-KEM|dolcetto=dol-CHET-oh|dom perignon=dom pay-reen-YON|' +
+    'douro=DOH-roo|encruzado=en-kroo-ZAH-doo|entre deux mers=on-truh duh MAIR|etna bianco=ET-nah bee-AN-koh|' +
+    'etna rosso=ET-nah ROSS-oh|falanghina=fah-lan-GHEE-nah|faugeres=foh-ZHAIR|fiano=fee-AH-noh|fino=FEE-noh|' +
+    'fitou=fee-TOO|fleurie=fluh-REE|franciacorta=fran-chah-KOR-tah|frappato=frah-PAH-toh|frascati=frah-SKAH-tee|' +
+    'friulano=free-oo-LAH-noh|furmint=FOOR-mint|gamay=ga-MAY|garganega=gar-GAH-neh-gah|garnacha=gar-NAH-chah|' +
+    'gattinara=gat-ee-NAH-rah|gavi=GAH-vee|gavi di gavi=GAH-vee dee GAH-vee|gevrey chambertin=zhev-ray shom-bair-TAN|' +
+    'gewurztraminer=guh-VURTS-truh-mee-ner|gigondas=zhee-gon-DASS|givry=zhee-VREE|godello=goh-DAY-yoh|graves=GRAHV|' +
+    'greco di tufo=GREH-koh dee TOO-foh|grenache=gruh-NASH|grillo=GREE-loh|gruner veltliner=GROO-ner VELT-lee-ner|' +
+    'hermitage=air-mee-TAHZH|jumilla=hoo-MEE-yah|jurancon=zhoo-ron-SON|kabinett=kab-ee-NET|lambrusco=lam-BROO-skoh|' +
+    'langhe=LAHN-gay|languedoc=long-DOCK|laurent perrier=loh-ron pair-ee-AY|lirac=lee-RACK|loureiro=loh-RAY-roo|' +
+    'lugana=loo-GAH-nah|macon=mah-KON|madiran=mah-dee-RON|malbec=MAL-beck|manzanilla=man-zah-NEE-yah|margaux=mar-GOH|' +
+    'marsanne=mar-SAN|medoc=may-DOCK|mencia=men-THEE-ah|menetou salon=men-uh-too sah-LON|mercurey=mair-koo-RAY|' +
+    'meursault=mur-SOH|minervois=mee-nair-VWAH|moet=moh-ET|moet chandon=moh-ET ay shon-DON|monastrell=mon-ah-STRELL|' +
+    'monbazillac=mon-bah-zee-YAK|montagny=mon-tan-YEE|montepulciano=mon-teh-pool-CHAH-noh|' +
+    'montepulciano d abruzzo=mon-teh-pool-CHAH-noh dah-BROOT-soh|montrachet=mon-rah-SHAY|morgon=mor-GON|' +
+    'moscato=moh-SKAH-toh|moscato d asti=moh-SKAH-toh DAH-stee|mosel=MOH-zul|moulin a vent=moo-lan ah VON|' +
+    'mourvedre=moor-VED-ruh|muscadet=MUSS-kuh-day|nebbiolo=neb-ee-OH-loh|negroamaro=neg-roh-ah-MAH-roh|' +
+    'nerello mascalese=neh-RELL-oh mah-skah-LAY-zeh|nero d avola=NAIR-oh DAH-voh-lah|' +
+    'nuits saint georges=nwee san ZHORZH|oloroso=oh-loh-ROH-soh|orvieto=or-vee-ET-oh|pauillac=poy-YACK|' +
+    'pays d oc=pay-ee DOCK|pecorino=pek-oh-REE-noh|pedro ximenez=PAY-droh hee-MEH-neth|' +
+    'pessac leognan=peh-sack lay-oh-NYON|petit verdot=puh-tee vair-DOH|pic saint loup=peek san LOO|picpoul=peek-POOL|' +
+    'picpoul de pinet=peek-pool duh pee-NAY|pinot blanc=pee-noh BLON|pinot grigio=pee-noh GREE-joh|' +
+    'pinot gris=pee-noh GREE|pinot meunier=pee-noh muhn-YAY|pinot noir=pee-noh NWAR|pomerol=pom-uh-ROL|' +
+    'pommard=poh-MAR|pouilly fuisse=poo-yee fwee-SAY|pouilly fume=poo-yee foo-MAY|primitivo=prim-ee-TEE-voh|' +
+    'priorat=pree-oh-RAT|prosecco=proh-SEK-oh|puligny montrachet=poo-leen-yee mon-rah-SHAY|quincy=kan-SEE|' +
+    'reuilly=ruh-YEE|rias baixas=REE-ass BY-shass|ribera del duero=ree-BAIR-ah del DWAIR-oh|riesling=REEZ-ling|' +
+    'rioja=ree-OH-ha|rosso di montalcino=ROSS-oh dee mon-tal-CHEE-noh|roussanne=roo-SAN|rueda=roo-AY-dah|' +
+    'ruinart=roo-ee-NAR|rully=roo-YEE|sagrantino=sah-gran-TEE-noh|saint amour=san tah-MOOR|saint aubin=san toh-BAN|' +
+    'saint chinian=san shee-NYON|saint emilion=san tay-mee-LYON|saint estephe=san tes-TEFF|' +
+    'saint joseph=san zhoh-ZEFF|saint julien=san zhoo-LYAN|saint veran=san vay-RON|' +
+    'salice salentino=SAH-lee-cheh sah-len-TEE-noh|sancerre=sahn-SAIR|sangiovese=san-joh-VAY-zay|' +
+    'santenay=son-tuh-NAY|saperavi=sap-er-AH-vee|saumur=soh-MYOOR|sauternes=soh-TAIRN|' +
+    'sauvignon blanc=soh-vin-yon BLON|savennieres=sah-ven-YAIR|savigny les beaune=sah-veen-yee lay BONE|' +
+    'semillon=SEM-ee-yon|soave=SWAH-vay|spatburgunder=SHPAYT-boor-goon-der|spatlese=SHPAYT-lay-zuh|syrah=sih-RAH|' +
+    'tavel=tah-VEL|tempranillo=tem-prah-NEE-yoh|teroldego=teh-ROLL-deh-goh|tokaji=toh-KYE|torrontes=torr-on-TESS|' +
+    'touriga nacional=too-REE-gah nah-syoo-NAL|trebbiano=treb-ee-AH-noh|trocken=TROK-en|txakoli=chah-koh-LEE|' +
+    'vacqueyras=vah-kay-RASS|valpolicella=val-poh-lee-CHELL-uh|ventoux=von-TOO|verdejo=vair-DAY-hoh|' +
+    'verdelho=vair-DEL-yoo|verdicchio=vair-DEEK-ee-oh|vermentino=vair-men-TEE-noh|vernaccia=vair-NAH-chah|' +
+    'veuve clicquot=vurv klee-KOH|vin santo=veen SAN-toh|vinho verde=VEEN-yoo VAIRD|viognier=vee-oh-NYAY|' +
+    'viura=vee-OO-rah|volnay=vol-NAY|vosne romanee=vohn roh-mah-NAY|vougeot=voo-ZHOH|vouvray=voo-VRAY|' +
+    'weissburgunder=VICE-boor-goon-der|xarel lo=shah-REL-oh|xinomavro=ksee-NOH-mah-vroh|zweigelt=TSVY-gelt'
+  ).split('|');
+  var sayIndex = null;
+
+  // The guide for the longest (then first) listed term in a wine's name, as "Sancerre: sahn-SAIR", or ''.
+  function sayFor(name) {
+    if (!sayIndex) {
+      sayIndex = Object.create(null);
+      SAY.forEach(function (row) { var at = row.indexOf('='); sayIndex[row.slice(0, at)] = row.slice(at + 1); });
+    }
+    var words = [], re = /[\p{L}\p{M}\p{N}]+/gu, m, text = String(name || '');
+    while ((m = re.exec(text))) {
+      var key = fold(m[0]);
+      if (key) words.push({ key: key === 'st' ? 'saint' : key, from: m.index, to: m.index + m[0].length });
+    }
+    for (var size = Math.min(5, words.length); size > 0; size--) {
+      for (var i = 0; i + size <= words.length; i++) {
+        var part = words.slice(i, i + size), guide = sayIndex[part.map(function (w) { return w.key; }).join(' ')];
+        if (guide) return text.slice(part[0].from, part[size - 1].to) + ': ' + guide;
+      }
+    }
+    return '';
+  }
+
   // Parsed picks + the numbered wines Claude was shown -> Recommendation[] (0 to 3).
   // Every field that identifies the wine (name, vintage, prices) is copied from `pool`, never from the
   // model, so a wine that is not on the list cannot come out of here. Dropped: an index outside the
@@ -506,13 +616,18 @@
     return isFinite(n) && n > 0 ? n : null;
   }
 
+  // A half bottle's or magnum's price says nothing about what a bottle costs, so it is not compared with one.
+  var RE_OTHER_SIZE = /37[.,]5\s*cl|375\s*ml|150\s*cl|1500\s*ml|1[.,]5\s*l\b|\b(?:half|demi|magnum)\b|\u00bd/i;
+  function bottlePrice(text) { return RE_OTHER_SIZE.test(String(text || '')) ? null : priceNumber(text); }
+
   // "Best Value" must never cost more than the "Safe Bet". The prompt asks for that; if the model slips, the two
   // wines swap roles. Each explanation is about the wine and the dish, not the role, so it still reads true.
   function settleRoles(picks, byGlass) {
     var safe = null, value = null, field = byGlass ? 'glassPrice' : 'price';
     picks.forEach(function (p) { if (p.profile === 'Safe Bet') safe = p; else if (p.profile === 'Best Value') value = p; });
     if (!safe || !value) return picks;
-    var a = priceNumber(safe[field]), b = priceNumber(value[field]);
+    var read = byGlass ? priceNumber : bottlePrice;
+    var a = read(safe[field]), b = read(value[field]);
     if (a === null || b === null || b <= a) return picks;
     safe.profile = 'Best Value';
     value.profile = 'Safe Bet';
@@ -544,12 +659,26 @@
         glassPrice: w.glassPrice,
         profile: profile,
         reason: cleanText(p.why, CONFIG.text.reason),
-        serve: cleanField(p.serve, CONFIG.text.serve)
+        serve: cleanField(p.serve, CONFIG.text.serve),
+        say: sayFor(w.name)
       });
     });
     out.sort(function (a, b) { return PROFILE_ORDER.indexOf(a.profile) - PROFILE_ORDER.indexOf(b.profile); });
     return out.slice(0, 3);
   }
+
+  // One pick for one role. The model was asked for a single line; whatever label it wrote, the role is the one asked for.
+  function resolveOne(picks, pool, role) {
+    var wanted = picks.filter(function (p) { return toProfile(p.role) === role; });
+    var list = wanted.concat(picks.filter(function (p) { return toProfile(p.role) !== role; }));
+    for (var i = 0; i < list.length; i++) {
+      var one = resolvePicks([Object.assign({}, list[i], { role: ROLE_KEYS[role] })], pool);
+      if (one.length) return one;
+    }
+    return [];
+  }
+
+  var NOTHING_ELSE = 'Nothing else on this list suits. Keep the picks you have, or change the dish or preferences.';
 
   var RE_APPROX = /\b(?:about|around|roughly|approx(?:\.|imately)?|typical(?:ly)?|usually|generally|circa|estimated?)\b|~|\u2248/i;
 
@@ -933,8 +1062,9 @@
       '',
       'WHAT TO LIST',
       '- Every wine: red, white, ros\u00e9, orange, sparkling and Champagne, sweet and dessert wines, and fortified wines such as port, sherry and madeira.',
-      '- Nothing else: skip beer, cider, spirits, cocktails, soft drinks, water, coffee, tea and food.',
+      '- Nothing else: skip beer, cider, spirits, cocktails, soft drinks, juice, water, coffee, tea and food, even when its name mentions a wine (a Champagne cocktail, a sherry cobbler, mussels in Muscadet).',
       '- Each wine once. A wine that shows in two overlapping strips or in two photos is still one wine. A wine printed in two places (for example under "by the glass" and again in the main list) or in several sizes (glass, carafe, half bottle, bottle, magnum) is one line carrying its bottle price and its glass price.',
+      '- A line of grape, region or tasting note printed under a name belongs to that wine; it is not another wine.',
       '- The list may be handwritten, chalked on a board, or set in two or more columns. Finish one column, top to bottom, before you start the next.',
       '- Keep every price with its own wine: follow the row (and any dotted leader) straight across, and never let a price slip to the wine above or below.',
       '',
@@ -945,16 +1075,20 @@
       '- Add nothing from memory: no vintage, region, grape or price that is not printed for that wine.',
       '',
       'FIELDS',
-      'n  The wine as printed: producer and wine name (grape, cuv\u00e9e, appellation) in the printed order, on one line. Leave out tasting notes and descriptions.',
-      'v  Vintage: the four-digit year, or NV when the list says NV or non-vintage.',
+      'n  The wine as printed: producer and wine name (grape, cuv\u00e9e, appellation) in the printed order, on one line. Leave out tasting notes and descriptions, and any bin or list number printed in front.',
+      'v  Vintage: the four-digit year (not repeated in n), or NV when the list says NV, n.v. or non-vintage.',
       'r  Region, appellation or country, only when it is printed for that wine (beside it, or as a sub-heading it sits under) and is not already in n.',
-      'p  Price of a standard bottle.',
-      'g  Price by the glass. If several glass sizes are priced, give the smallest and add its size, like "' + money('9') + ' (125ml)".',
+      'p  Price of a standard (75cl) bottle.',
+      'g  Price by the glass. If several glass sizes are priced (125ml, 175ml, 250ml), give the smallest one printed for that wine and add its size, like "' + money('9') + ' (125ml)".',
+      'h  Price of a half bottle (37.5cl, 37,5cl, 375ml, demi). Leave it out when none is printed.',
+      'm  Price of a magnum (150cl, 1.5l). Leave it out when none is printed.',
       's  The section heading the wine sits under, copied as printed (for example Red, White, Sparkling, Ros\u00e9, Dessert, By the Glass, Vini Rossi). Under nested headings use the wine-type heading here and put a region sub-heading in r.',
       '',
       'PRICES',
       '- Copy the figure as printed, decimals included.',
-      '- Column headings such as Glass, 125ml, 175ml, Carafe, 500ml, Bottle or Btl say which price is which. If a wine has two prices and no headings, the lower is the glass and the higher is the bottle. If it is sold only by the glass, give g and no p. If its only price is for another size (half bottle, carafe, magnum), put that in p with the size, like "' + money('30') + ' (37.5cl)".',
+      '- Read the column headings before the first wine: Glass, 125ml, 175ml, Carafe, 500ml, 37,5cl, 75cl, 150cl, Bottle or Btl say which price is which. If a wine has two prices and no headings, the lower is the glass and the higher is the bottle. If it is sold only by the glass, give g and no p. A glass holds 10 to 25cl, so a price under 37.5cl or for a half bottle is never g. If the only price is for some other size (carafe, jeroboam), put it in p with the size, like "' + money('30') + ' (50cl)".',
+      '- Where sizes have their own columns, an empty space or a dash means not sold in that size: go by the column a price sits under, not by how many prices the line has.',
+      '- A bin or list number is not a price.',
       '- Currency: keep the symbol or code the list itself prints (on the prices, in a column heading, or in a note such as "prices in euros") and never swap it for another. '
         + (symbol
           ? 'Only if the list shows bare numbers and no currency anywhere, put ' + symbol + ' in front, like "' + money('44') + '".'
@@ -964,20 +1098,43 @@
       'List at most ' + cap + ' wines. If ' + (manyPhotos ? 'the photos show' : 'the photo shows') + ' more, do not simply stop at the first ' + cap + ': take an even spread from every section' + (manyPhotos ? ' and every photo' : '') + ', so that reds, whites and the rest are all represented, choosing the entries you can read best, and finish with [[END:MORE]].',
       '',
       'OUTPUT',
-      'One wine per line. Each line is one JSON object using the short keys above. Leave out any key that has no value (never write null, "?", "-" or "unknown"). No other text, no numbering, no blank lines, no code fences. These two lines show the format only; they are not on this list:',
+      'First one line that starts with COLUMNS: and copies the headings printed above the price columns, left to right, with | between them (for example COLUMNS: 125ml | 175ml | Bottle), or COLUMNS: none.',
+      'Then one wine per line. Each line is one JSON object using the short keys above. Leave out any key that has no value (never write null, "?", "-" or "unknown"). No other text, no numbering, no blank lines, no code fences. These two lines show the format only; they are not on this list:',
       '{"n":"' + EXAMPLE_NAMES[0] + '","v":"2019","r":"Douro","p":"' + money('44') + '","g":"' + money('11') + '","s":"Red"}',
       '{"n":"' + EXAMPLE_NAMES[1] + '","v":"NV","p":"' + money('65') + '","s":"Sparkling"}',
       'After the last wine write exactly one of these on a line of its own:',
       '[[END]]            every wine you could read is listed',
       '[[END:MORE]]       you stopped at the limit and the list goes on',
       '[[NO_WINE_LIST]]   none of the images shows a readable wine list (write only this line)',
-      'Start with the first wine line straight away.'
+      'Start with the COLUMNS line straight away.'
     ].join('\n');
   }
 
   function isGlassPref(pref) { return /\bglass\b/i.test(pref); }
 
-  // o: { pool: Wine[], meal, prefs: string[], budget, verbosity, glassMode: 'off' | 'only' | 'none' }
+  // The CHOOSE section when one pick is being swapped. The price rules are already applied to the numbered list by
+  // recommend(), so the model only has to choose well.
+  var ROLE_KEYS = { 'Safe Bet': 'safe', 'Adventurous Pick': 'adventurous', 'Best Value': 'value' };
+  var ROLE_AIMS = {
+    'Safe Bet': 'the wine that best fits the textbook match; the choice the diner will not regret.',
+    'Adventurous Pick': 'a different grape and style from the other picks that suits the dish for a different reason; what a sommelier would nudge a curious diner toward.',
+    'Best Value': 'the least expensive wine on the numbered list that still suits the dish well.'
+  };
+  function chooseOne(role) {
+    return [
+      'CHOOSE',
+      'The diner is keeping the wines in <already_chosen> and wants one other wine as their ' + role + '. Pick exactly one wine from the numbered list: ' + ROLE_AIMS[role],
+      'First name the textbook match for this dish, then choose. The wine must be one you would gladly pour with the dish, and where the list allows it should not repeat the grape and style of a wine already chosen. Only the wines on the numbered list exist: never name or suggest any other wine. Do not pick a line too garbled to tell what the wine is. If nothing on the numbered list suits the dish, write only a {"note"} line that says why.'
+    ];
+  }
+  function chosenBlock(keep) {
+    var T = CONFIG.text;
+    return ['<already_chosen>'].concat(keep.length ? keep.map(function (k) {
+      return (forPrompt(k.profile, 40) || '-') + ' | ' + (forPrompt(k.wine, T.name) || '-') + ' | ' + (forPrompt(k.price, T.price) || '-');
+    }) : ['(none)'], '</already_chosen>');
+  }
+
+  // o: { pool: Wine[], meal, prefs: string[], budget, verbosity, glassMode: 'off' | 'only' | 'none', replace?: { role, keep } }
   function buildRecommendPrompt(o) {
     var T = CONFIG.text;
     var cell = function (v, max) { return forPrompt(v, max) || '-'; };
@@ -996,11 +1153,13 @@
       : '- No budget was stated: weigh price sensibly.');
     if (o.glassMode === 'only') diner.push('- They are ordering by the glass, so the list above holds only the wines this restaurant pours by the glass. Judge price and value on the glass price; a per-bottle budget is only a rough guide to how much they want to spend.');
     if (o.glassMode === 'none') diner.push('- They asked for wine by the glass, but this list prints no glass prices. Choose bottles as usual and do not mention glasses; the app tells them.');
+    if (o.pool.some(function (w) { return RE_OTHER_SIZE.test(w.price); })) diner.push('- A bottle price followed by a size in brackets buys that size only (37.5cl is half a bottle): do not judge it as a bottle price.');
+    if (meal) diner.push('- If the dish names more than one dish (say lamb for one person and sea bass for another), each pick is one bottle for the whole table: choose wines that work with all of them (a light red such as Pinot Noir, a fuller white or a dry ros\u00e9 often bridges meat and fish), and in why say how it handles each.');
     if (!meal) diner.push('- The diner has not said what they are eating: choose versatile, food-friendly wines and say what makes them flexible.');
     var why = o.verbosity === 'brief'
       ? 'under 14 words: a quick, confident verdict, with no clause-by-clause breakdown.'
       : '25 to 40 words that name the pairing mechanism at work (acid cutting fat, tannin gripping protein, sweetness cooling spice, and so on), so the diner learns something. Never generic praise such as "delicious" or "pairs well".';
-    return [
+    var lines = [
       "You are Corkboard's resident sommelier: warm, direct and genuinely excited about matching people with wine. You are never snobby, and you never drop jargon without explaining it in the same breath. You have tasted everything on every list, so you speak with earned confidence: no hedging, no disclaimers.",
       '',
       "A diner at a restaurant table wants a wine for their dish, chosen from this restaurant's own list.",
@@ -1047,7 +1206,29 @@
       '{"note":"..."}',
       '[[END]]',
       'The {"note"} line is optional. If no wine on the list suits, write only a {"note"} line that says why, then [[END]].'
-    ].join('\n');
+    ];
+    return (o.replace ? forOnePick(lines, o.replace) : lines).join('\n');
+  }
+
+  // The same prompt for a swap: the kept picks are shown as data, and CHOOSE and OUTPUT ask for one wine.
+  function forOnePick(lines, replace) {
+    var key = ROLE_KEYS[replace.role];
+    var choose = lines.indexOf('CHOOSE'), diner = lines.indexOf('THE DINER'), output = lines.indexOf('OUTPUT');
+    var data = lines.indexOf('<dish>');
+    return lines.slice(0, data).concat(
+      chosenBlock(replace.keep),
+      lines.slice(data, choose),
+      chooseOne(replace.role),
+      [''],
+      lines.slice(diner, output),
+      [
+        'OUTPUT',
+        'First one plain line that starts with PLAN: and gives the textbook match and the numbers of the wines that fit it. Then exactly one JSON object and nothing else (no code fences). Role keys are "role":"safe" for the Safe Bet, "role":"adventurous" and "role":"value"; this one is ' + key + '.',
+        'PLAN: <the textbook match in a few words>; fits <numbers>',
+        '{"i":<number from the list>,"w":"<first few words of that wine\'s name>","role":"' + key + '","why":"..."}',
+        '[[END]]'
+      ]
+    );
   }
 
   // o: { wine, vintage, priceOnMenu, currencyHint }
@@ -1073,6 +1254,50 @@
       '- priceRange: a rough, typical shop price band for one bottle, in ' + currency + ', written like "about ' + withCurrency(symbol, '12') + ' to ' + withCurrency(symbol, '18') + ' retail". This is general knowledge, not a live price: always a band, always approximate, never one exact figure and never a quote from a named shop. Restaurants charge well above retail, so the band normally sits well below the restaurant price. If you cannot judge, use "".',
       '- whereToBuy: one short line of general advice on the kind of place that sells it (supermarkets, independent wine shops, online specialists, or special order for a small producer). Never name a specific shop, chain, website or app.'
     ].join('\n');
+  }
+
+  /* ------------------------------------------------------------------------------------------------
+   * Wines ruled out, and swapping one pick
+   * ---------------------------------------------------------------------------------------------- */
+  // Is this wine one of `refs` ([{ wine, vintage }])? A missing vintage on either side matches any.
+  function isNamedIn(w, refs) {
+    var name = fold(w.name).replace(/ /g, ''), vintage = fold(w.vintage);
+    return refs.some(function (r) {
+      var other = fold(r.vintage);
+      return fold(r.wine).replace(/ /g, '') === name && (!other || !vintage || other === vintage);
+    });
+  }
+
+  function toRefs(list) {
+    var T = CONFIG.text;
+    return (Array.isArray(list) ? list : []).map(function (r) {
+      return r && typeof r === 'object' ? {
+        wine: cleanText(r.wine, T.name), vintage: normVintage(cleanText(r.vintage, T.vintage)),
+        price: cleanText(r.price, T.price), glassPrice: cleanText(r.glassPrice, T.price), profile: toProfile(r.profile)
+      } : null;
+    }).filter(function (r) { return r && r.wine; });
+  }
+
+  // The wines that may fill `role` beside the kept picks: none of those, Best Value never dearer than the Safe Bet
+  // on screen (nor the Safe Bet cheaper than the Best Value), and no Adventurous Pick that is the dearest of all.
+  // `all` is the whole list being chosen from, before anything was ruled out.
+  function candidatesFor(role, pool, keep, all, byGlass) {
+    var field = byGlass ? 'glassPrice' : 'price';
+    var read = byGlass ? priceNumber : bottlePrice;
+    var price = function (w) { return read(w && w[field]); };
+    var kept = function (profile) { return price(keep.filter(function (k) { return k.profile === profile; })[0]); };
+    var out = pool.filter(function (w) { return !isNamedIn(w, keep); });
+    var limit;
+    if (role === 'Best Value' && (limit = kept('Safe Bet')) !== null) {
+      out = out.filter(function (w) { var p = price(w); return p !== null && p <= limit; });
+    } else if (role === 'Safe Bet' && (limit = kept('Best Value')) !== null) {
+      out = out.filter(function (w) { var p = price(w); return p === null || p >= limit; });
+    } else if (role === 'Adventurous Pick') {
+      var prices = all.map(price).filter(function (p) { return p !== null; });
+      var top = Math.max.apply(null, prices);
+      if (prices.some(function (p) { return p < top; })) out = out.filter(function (w) { return price(w) !== top; });
+    }
+    return out;
   }
 
   /* ------------------------------------------------------------------------------------------------
@@ -1304,6 +1529,15 @@
       if (poured.length) { pool = poured; glassMode = 'only'; }
       else { glassMode = 'none'; ownNote = "This list doesn't show by-the-glass prices, so these are bottle picks. Ask your server which of them they pour by the glass."; }
     }
+    // Ruled-out wines never reach the model. For a swap, the kept picks and the price rules narrow the list too.
+    var listed = pool, avoid = toRefs(input.avoid), replace = null;
+    pool = pool.filter(function (w) { return !isNamedIn(w, avoid); });
+    if (input.replace && typeof input.replace === 'object') {
+      replace = { role: toProfile(input.replace.role), keep: toRefs(input.replace.keep) };
+      if (!replace.role) throw makeError('no_match', NOTHING_ELSE);
+      pool = candidatesFor(replace.role, pool, replace.keep, listed, glassMode === 'only');
+    }
+    if (!pool.length) throw makeError('no_match', NOTHING_ELSE);
     pool = pool.slice(0, CONFIG.maxWinesForPairing);
 
     var prompt = buildRecommendPrompt({
@@ -1312,7 +1546,8 @@
       prefs: prefs,
       budget: cleanText(input.budget, T.budget),
       verbosity: input.verbosity === 'brief' ? 'brief' : 'full',
-      glassMode: glassMode
+      glassMode: glassMode,
+      replace: replace
     });
 
     progress({ stage: 'pairing' });
@@ -1320,17 +1555,19 @@
     for (var attempt = 0; ; attempt++) {
       reply = await ask('recommend', prompt, { signal: signal });
       parsed = parseRecommendReply(reply.text);
-      picks = resolvePicks(parsed.picks, pool);
+      picks = replace ? resolveOne(parsed.picks, pool, replace.role) : resolvePicks(parsed.picks, pool);
       if (picks.length) break;
       staleAnswers[reply.key] = true;
       var deliberate = parsed.sawEnd || !!parsed.note || parsed.picks.length > 0;
-      if (!reply.truncated && deliberate) throw makeError('no_match', parsed.note ? parsed.note + ' Loosen a preference or the budget and try again.' : '');
+      if (!reply.truncated && deliberate) throw makeError('no_match', parsed.note ? parsed.note + ' Loosen a preference or the budget and try again.' : (replace ? NOTHING_ELSE : ''));
       // An answer that stops before any pick is rare and seldom repeats, so it is asked once more before giving up.
       if (attempt >= 1) throw makeError('bad_response');
       throwIfAborted(signal);
     }
     picks = settleRoles(picks, glassMode === 'only');
-    return { recommendations: picks, note: [ownNote, parsed.note].filter(Boolean).join(' ') };
+    // The note is for a wish that could not be met. With no preference and no budget there was none, so it is only chat.
+    var asked = prefs.length > 0 || !!cleanText(input.budget, CONFIG.text.budget);
+    return { recommendations: picks, note: [ownNote, asked ? parsed.note : ''].filter(Boolean).join(' ') };
   }
 
   async function enrich(input, opts) {
@@ -1392,8 +1629,12 @@
       parseRecommendReply: parseRecommendReply,
       resolvePicks: resolvePicks,
       priceNumber: priceNumber,
+      sayFor: sayFor,
+      bottlePrice: bottlePrice,
       settleRoles: settleRoles,
       parseEnrichReply: parseEnrichReply,
+      isNamedIn: isNamedIn,
+      candidatesFor: candidatesFor,
       fitScale: fitScale,
       bandHeight: bandHeight,
       chooseBandCount: chooseBandCount,
