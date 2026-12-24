@@ -1910,6 +1910,11 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       try { restore(lastSession()); } catch (err) { /* start fresh */ }
     }
 
+    // On a weak signal a photo can be chosen before this script has arrived. Nothing heard that, but the photo is still in
+    // its input: open on the scan step, whatever was restored, and take it at the end of this function.
+    const early = [dom.cameraInput, dom.libraryInput, dom.filesInput].filter((input) => input && input.files && input.files.length);
+    if (early.length) { ui.step = 1; ui.picksOpen = false; }
+
     offeringList = !!loadList() && !read;        // loadList also clears out an expired list
 
     if (dom.tipLink) {
@@ -1942,6 +1947,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     renderReadStatus();
     syncChrome();
     if (ui.picksOpen || ui.step === 3) renderStep3();
+
+    early.forEach((input) => input.dispatchEvent(new Event('change')));
 
     initGlow();
     checkAI();
