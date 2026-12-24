@@ -23,10 +23,6 @@
   // which leaves "Open in Claude" and the visitor's own key as the ways to scan.
   var FREE_API = 'https://corkboard-wine-k7x2.netlify.app/api/scan';
   var API_VERSION = '2023-06-01';
-  // Set to true to let the free scanner's model think (at low effort) before it pairs wines. Slower and
-  // costs more of the site's credits, so it stays off unless the better picks prove worth it.
-  var HOSTED_PAIR_THINK = false;
-  var PAIR_OPENING = "You are Corkboard's resident sommelier";
   var FREE_LEFT_NAME = 'corkboard_free_left';
   // Which Claude model answers. "fast" is the default; the visitor can switch in the key card.
   // Check https://docs.claude.com/en/docs/about-claude/models before changing these ids.
@@ -152,6 +148,16 @@
   }
 
   /* ------------------------------------------------------------------ the free scanner (no key) */
+  // What one hosted request may weigh. The scanner refuses a body over 5,800,000 characters; base64 adds a
+  // third and the prompt needs room, which leaves 4.2 MB of JPEG. Images aim much lower than that, because
+  // restaurant upload speeds are often only 1 to 2 Mbit/s.
+  var HOSTED_MAX_TOTAL_BYTES = 4200000;
+  var HOSTED_TARGET_IMAGE_BYTES = 300000;
+  // How long one request may take: the scanner's own 60 seconds and some slack, plus the upload at a slow
+  // 400 kbit/s (50 characters a millisecond).
+  var HOSTED_WAIT_MS = 75000;
+  var HOSTED_CHARS_PER_MS = 50;
+
   // The footer says how many free scans are left, when the scanner has told us today (UTC).
   var freeText = null;          // the footer sentence's element
   var freeDefault = '';         // its original wording
@@ -162,6 +168,10 @@
       return saved && saved.day === utcDay() && typeof saved.reads === 'number' && saved.reads >= 0 ? Math.floor(saved.reads) : null;
     } catch (e) { return null; }
   }
+  function knownMonthSpent() {
+    try { var saved = JSON.parse(read(FREE_LEFT_NAME)); return !!saved && saved.day === utcDay() && saved.month === true; } catch (e) { return false; }
+  }
+  var MONTH_SPENT_LINE = 'No free scans left this month.';
   function showFreeLeft(reads) {
     if (!freeText) return;
     freeText.textContent = reads === null ? freeDefault
@@ -172,6 +182,10 @@
     if (typeof reads !== 'number' || !(reads >= 0)) return;
     write(FREE_LEFT_NAME, JSON.stringify({ day: utcDay(), reads: reads }));
     showFreeLeft(reads);        // shown even when storage is blocked
+  }
+  function rememberMonthSpent() {
+    write(FREE_LEFT_NAME, JSON.stringify({ day: utcDay(), reads: 0, month: true }));
+    if (freeText) freeText.textContent = MONTH_SPENT_LINE;
   }
   var OTHER_WAYS = ' To keep going now, open Corkboard in Claude or add your own API key under "Other ways to scan".';
   function revealOtherWays() { var c = document.getElementById('keyCard'); if (c) c.hidden = false; }
@@ -187,28 +201,47 @@
         var type = /^image\/(jpeg|png|webp)$/.test(blobs[i].type) ? blobs[i].type : 'image/jpeg';
         images.push({ media_type: type, data: await blobToBase64(blobs[i]) });
       }
-      var payload = images.length ? { prompt: input, images: images } : { prompt: input };
-      if (HOSTED_PAIR_THINK && input.indexOf(PAIR_OPENING) === 0) payload.think = true;
-      var response;
+      var body = JSON.stringify(images.length ? { prompt: input, images: images } : { prompt: input });
+      if (opts.signal && opts.signal.aborted) throw fail('cancelled');
+      if (window.navigator && window.navigator.onLine === false) {
+        throw fail('upstream_error', 'You seem to be offline. Check your connection, then try again.', true);
+      }
+      // One controller for both Stop and the time limit, covering the upload and the reading of the answer.
+      var controller = new AbortController(), timedOut = false;
+      var onStop = function () { controller.abort(); };
+      if (opts.signal) opts.signal.addEventListener('abort', onStop);
+      var timer = setTimeout(function () { timedOut = true; controller.abort(); }, HOSTED_WAIT_MS + Math.ceil(body.length / HOSTED_CHARS_PER_MS));
+      var response = null, data = null;
       try {
         response = await window.fetch(FREE_API, {
           method: 'POST',
-          signal: opts.signal,
+          signal: controller.signal,
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: body
         });
+        data = await response.json();
       } catch (err) {
-        if ((err && err.name === 'AbortError') || (opts.signal && opts.signal.aborted)) throw fail('cancelled');
-        throw fail('upstream_error', 'Could not reach the free scanner. Check your connection and try again.', true);
+        if (opts.signal && opts.signal.aborted) throw fail('cancelled');
+        if (timedOut) throw fail('upstream_error', 'The free scanner took too long to answer. The signal may be weak. Try again.', true);
+        if (!response) throw fail('upstream_error', 'Could not reach the free scanner. Check your connection and try again.', true);
+        // An unreadable error page still has a status to go by; a good status with half a body does not.
+        if (response.ok) throw fail('upstream_error', 'The connection dropped before the answer arrived. Try again.', true);
+      } finally {
+        clearTimeout(timer);
+        if (opts.signal) opts.signal.removeEventListener('abort', onStop);
       }
-      var data = null;
-      try { data = await response.json(); } catch (err) { data = null; }
       var left = data && data.left ? data.left.reads : null;
       if (response.ok) rememberReads(left);       // counted by the scanner even if the visitor has since cancelled
       else if (response.status === 429 && data && data.error === 'daily_limit') rememberReads(data.scope === 'visitor' ? 0 : left);
+      var monthSpent = response.status === 429 && !!data && data.error === 'monthly_limit';
+      if (monthSpent) rememberMonthSpent();
       if (opts.signal && opts.signal.aborted) throw fail('cancelled');
       if (!response.ok) {
         var code = data && data.error;
+        if (monthSpent) {
+          revealOtherWays();
+          throw fail('rate_limited', 'Free scans are used up for this month. To keep going, open Corkboard in Claude or add your own API key under "Other ways to scan".', false);
+        }
         if (response.status === 429 && code === 'daily_limit') {
           revealOtherWays();
           throw fail('rate_limited', (data.scope === 'site'
@@ -217,7 +250,8 @@
         }
         if (response.status === 429) throw fail('rate_limited', 'Too many requests in a short time. Wait a minute, then try again.', true);
         if (response.status === 422) throw fail('refused');
-        if (response.status === 413 || code === 'bad_image') throw fail('image_rejected');
+        if (response.status === 413) throw fail('image_rejected', 'Those photos are too large to send together. Try one page at a time.', false);
+        if (code === 'bad_image') throw fail('image_rejected');
         if (response.status >= 500) {
           revealOtherWays();
           throw fail('upstream_error', 'The free scanner is busy or switched off right now. Try again in a moment.' + OTHER_WAYS, true);
@@ -253,10 +287,9 @@
     });
    };
    ask.limits = function () {
-    return Promise.resolve({
-      maxPromptBytes: 262144,
-      images: { maxCount: 8, maxInputBytes: 5 * 1024 * 1024, mediaTypes: ['image/jpeg', 'image/png', 'image/webp'] }
-    });
+    var images = { maxCount: 8, maxInputBytes: 5 * 1024 * 1024, mediaTypes: ['image/jpeg', 'image/png', 'image/webp'] };
+    if (ask === sampleHosted) { images.maxTotalBytes = HOSTED_MAX_TOTAL_BYTES; images.targetImageBytes = HOSTED_TARGET_IMAGE_BYTES; }
+    return Promise.resolve({ maxPromptBytes: 262144, images: images });
    };
    return ask;
   }
@@ -337,6 +370,7 @@
   if (freeText) {
     freeDefault = freeText.textContent;
     showFreeLeft(knownReads());
+    if (knownMonthSpent()) freeText.textContent = MONTH_SPENT_LINE;
   }
 
   var moreBtn = document.getElementById('moreWays');
@@ -344,6 +378,8 @@
     moreBtn.addEventListener('click', function () {
       card.hidden = false;
       try { card.scrollIntoView({ block: 'start' }); } catch (err) { /* older browsers */ }
+      var title = document.getElementById('keyTitle');       // so keyboard and screen reader users land there too
+      if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }); }
     });
   }
 

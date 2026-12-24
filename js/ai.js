@@ -57,7 +57,13 @@
       maxBandsPerPhoto: 6,
       noTileScale: 0.8, // a photo that fits the budget at 80% scale or better is sent whole
       nearBest: 0.95, // use the fewest bands that reach 95% of the sharpest scale the budget allows
-      jpegQuality: 0.9
+      jpegQuality: 0.9,
+      // Used only when limits().images.maxTotalBytes is given (the website's free scanner): an image that is
+      // bigger than wanted is encoded again from the same pixels at the next quality down. 0.6 is the floor:
+      // 30 px print on a grainy 12 MP photo was still readable by eye at 0.5. Only an image that is still over
+      // its share of the request at the floor is also made smaller, by these factors.
+      budgetQualities: [0.9, 0.82, 0.74, 0.66, 0.6],
+      budgetScales: [1, 0.85, 0.72, 0.6]
     },
 
     // Length caps (characters) for text that came from the model or is put into a prompt.
@@ -118,6 +124,10 @@
       "Claude couldn't use that photo. Retake it or choose a different one; an ordinary JPEG or PNG works best."],
     image_unreadable: ['image_rejected', false,
       "One of your photos couldn't be opened on this device. Remove it and retake it, or choose a JPEG or PNG instead."],
+    image_heic: ['image_rejected', false,
+      "This device can't open HEIC photos. Take the photo with the camera button here, or save it as a JPEG and choose that instead."],
+    too_large: ['image_rejected', false,
+      'Those photos are too large to send together. Try one page at a time.'],
     no_photos: ['image_rejected', false,
       'There is no photo to read yet. Take or choose a photo of the wine list first.'],
     no_wine_list: ['no_wine_list', true,
@@ -466,7 +476,10 @@
   // name belongs neither to its number nor to exactly one other wine (then that wine is used).
   // A printed price as a number, or null when it cannot be read with confidence ("£1,250", "38,50 €", "$40").
   function priceNumber(text) {
-    var m = /\d[\d.,]*/.exec(String(text || ''));
+    // "1 250 kr" and "CHF 1'250": a space or apostrophe between groups of three digits belongs to the number,
+    // unless the second group is a measure ("9 125ml") or there are two amounts ("9 36").
+    var plain = String(text || '').replace(/(\d)[\s'\u2019](?=\d{3}(?!\d|\s*(?:ml|cl)\b))/gi, '$1');
+    var m = /\d[\d.,]*/.exec(plain);
     if (!m) return null;
     var t = m[0].replace(/[.,]+$/, '');
     if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(t)) t = t.replace(/,/g, '');           // 1,250 or 1,250.00
@@ -655,9 +668,9 @@
     return { canvas: canvas, ctx: ctx };
   }
 
-  function canvasToJpeg(canvas) {
+  function canvasToJpeg(canvas, quality) {
     return new Promise(function (resolve, reject) {
-      var q = CONFIG.tile.jpegQuality;
+      var q = quality || CONFIG.tile.jpegQuality;
       if (typeof canvas.toBlob === 'function') {
         canvas.toBlob(function (blob) { blob ? resolve(blob) : reject(new Error('toBlob gave nothing')); }, 'image/jpeg', q);
         return;
@@ -670,31 +683,64 @@
     });
   }
 
-  // Draws one band of the photo at its planned size and returns it as a JPEG blob.
-  function renderBand(source, band) {
-    var out = newCanvas(band.w, band.h), from = source, sx = band.sx, sy = band.sy, sw = band.sw, sh = band.sh, mid = null;
-    if (band.scale < 0.5) { // shrinking by more than half in one step aliases small print: go via double size
-      mid = newCanvas(band.w * 2, band.h * 2);
-      mid.ctx.drawImage(source, sx, sy, sw, sh, 0, 0, band.w * 2, band.h * 2);
-      from = mid.canvas; sx = 0; sy = 0; sw = band.w * 2; sh = band.h * 2;
+  // Draws one band of the photo at w x h. The caller sets the canvas size to 0 when it has finished with it.
+  function drawBand(source, band, w, h) {
+    var out = newCanvas(w, h), from = source, sx = band.sx, sy = band.sy, sw = band.sw, sh = band.sh, mid = null;
+    if (w < band.sw * 0.5) { // shrinking by more than half in one step aliases small print: go via double size
+      mid = newCanvas(w * 2, h * 2);
+      mid.ctx.drawImage(source, sx, sy, sw, sh, 0, 0, w * 2, h * 2);
+      from = mid.canvas; sx = 0; sy = 0; sw = w * 2; sh = h * 2;
     }
-    out.ctx.drawImage(from, sx, sy, sw, sh, 0, 0, band.w, band.h);
+    out.ctx.drawImage(from, sx, sy, sw, sh, 0, 0, w, h);
     if (mid) { mid.canvas.width = mid.canvas.height = 0; } // hand the memory back early (matters on iOS)
-    return canvasToJpeg(out.canvas).then(function (blob) { out.canvas.width = out.canvas.height = 0; return blob; });
+    return out.canvas;
+  }
+
+  // limits().images -> { target, max } bytes for each image, or null when no total is set. `max` is an equal
+  // share of the total between the most images one call can carry, so no call can go over it.
+  function byteBudget(limits, maxImages) {
+    var images = limits && limits.images ? limits.images : {};
+    var total = Math.floor(Number(images.maxTotalBytes));
+    if (!(total > 0)) return null;
+    var max = Math.floor(total / Math.max(1, maxImages)), target = Math.floor(Number(images.targetImageBytes));
+    return { max: max, target: target > 0 ? Math.min(target, max) : max };
+  }
+
+  // One band of the photo as a JPEG blob. With a budget, every try is encoded from the drawn pixels (never
+  // from an earlier JPEG): quality steps down until the target is met, then size until the share is met.
+  async function renderBand(source, band, budget) {
+    var qualities = budget ? CONFIG.tile.budgetQualities : [CONFIG.tile.jpegQuality];
+    var scales = budget ? CONFIG.tile.budgetScales : [1];
+    for (var s = 0; s < scales.length; s++) {
+      var canvas = drawBand(source, band, Math.max(1, Math.floor(band.w * scales[s])), Math.max(1, Math.floor(band.h * scales[s])));
+      try {
+        var blob = null;
+        for (var q = s ? qualities.length - 1 : 0; q < qualities.length; q++) {
+          blob = await canvasToJpeg(canvas, qualities[q]);
+          if (!budget || blob.size <= budget.target) return blob;
+        }
+        if (blob.size <= budget.max) return blob;
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+    }
+    throw makeError('too_large');
   }
 
   // Photos -> [{ width, height, bands: [Blob] }], one photo at a time so only one is decoded in memory.
-  async function preparePhotos(photos, maxImages, signal) {
+  async function preparePhotos(photos, maxImages, signal, budget) {
     var prepared = [];
     for (var i = 0; i < photos.length; i++) {
       throwIfAborted(signal);
       var decoded;
-      try { decoded = await decodePhoto(photos[i]); } catch (e) { throw makeError('image_unreadable'); }
+      try { decoded = await decodePhoto(photos[i]); } catch (e) {
+        throw makeError(/^image\/hei[cf]/i.test(photos[i].type) ? 'image_heic' : 'image_unreadable');
+      }
       try {
         var plan = planPhoto(decoded.width, decoded.height, maxImages), blobs = [];
         for (var b = 0; b < plan.bands.length; b++) {
           throwIfAborted(signal);
-          blobs.push(await renderBand(decoded.source, plan.bands[b]));
+          blobs.push(await renderBand(decoded.source, plan.bands[b], budget));
         }
         prepared.push({ width: decoded.width, height: decoded.height, bands: blobs });
       } catch (e) {
@@ -1063,7 +1109,7 @@
     if (!st.images) throw makeError('no_images');
 
     progress({ stage: 'preparing' });
-    var prepared = await preparePhotos(photos, st.maxImages, signal);
+    var prepared = await preparePhotos(photos, st.maxImages, signal, byteBudget(handle.limits, st.maxImages));
     var groups = planCalls(prepared.map(function (p) { return p.bands.length; }), st.maxImages);
 
     // One call when every band fits its image allowance; otherwise one call per photo, one after another.

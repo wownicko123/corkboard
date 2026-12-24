@@ -62,12 +62,13 @@
   });
 
   // iPhone and iPad Safari have no install prompt, so say where the menu item is.
+  // Since iOS 26 Safari's default layout keeps Share behind the three dots button.
   // iPadOS reports itself as a Mac, hence the touch check. Other iOS browsers and in-app views are left out.
   var ua = window.navigator.userAgent;
   var ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && window.navigator.maxTouchPoints > 1);
   var safari = /Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|GSA\//.test(ua);
   if (ios && safari && !dismissed()) {
-    text.textContent = 'Add Corkboard to your home screen: tap Share, then Add to Home Screen.';
+    text.textContent = 'Add Corkboard to your home screen: tap Share, then Add to Home Screen. If you cannot see Share, tap the three dots first.';
     box.hidden = false;
   }
 })();

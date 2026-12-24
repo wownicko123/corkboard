@@ -17,6 +17,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   const SITE_URL = 'https://wownicko123.github.io/corkboard/';
   const LIST_KEY = 'corkboard_last_list_v1';       // the last list read, so it survives closing the page (never photos)
   const LIST_TTL = 6 * 60 * 60 * 1000;             // how long that list is offered again
+  const FORGOT_KEY = 'corkboard_list_forgotten';   // when the last list the viewer chose to forget was read (a time, nothing else)
   const MAX_PICKS = 200;                           // saving and restoring stop here; a longer stored list is left alone
   const MAX_BACKUP_BYTES = 2 * 1024 * 1024;
   const OLD_NO_DISH = 'no specific dish given - general dinner';   // placeholder the previous version stored for an empty dish
@@ -404,7 +405,9 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     else syncNextButton();
     fresh.forEach(checkPhoto);
     if (overflow) toast('Only ' + MAX_PHOTOS + ' photos fit. Remove one to add another.');
-    if (broken.length === 1) toast("Couldn't open \u201c" + shortName(broken[0]) + '\u201d as a photo. Try a JPEG or PNG.');
+    const heic = broken.length && broken.every((file) => /^image\/hei[cf]/i.test(file.type || '') || /\.hei[cf]$/i.test(file.name || ''));
+    if (heic) toast("This device can't open HEIC photos. Take the photo with the camera button here, or save it as a JPEG and choose that instead.");
+    else if (broken.length === 1) toast("Couldn't open \u201c" + shortName(broken[0]) + '\u201d as a photo. Try a JPEG or PNG.');
     else if (broken.length > 1) toast("Couldn't open " + broken.length + ' of those as photos. Try JPEG or PNG.');
     if (skipped.length === 1) toast('\u201c' + shortName(skipped[0]) + '\u201d is not a photo, so it was skipped.');
     else if (skipped.length > 1) toast(skipped.length + ' files were not photos, so they were skipped.');
@@ -468,10 +471,12 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     small: { tag: 'Small', note: 'That photo is small. Get closer so the names are readable.' }
   };
 
+  let checking = Promise.resolve();                // one photo at a time: each check opens the whole photo, and phones have little memory
   function checkPhoto(photo) {
     const checker = window.CorkPhotoCheck;
     if (!checker || typeof checker.assess !== 'function') return;
-    Promise.resolve().then(() => checker.assess(photo.blob)).then((res) => {
+    const giveUp = () => new Promise((resolve) => setTimeout(resolve, 5000));       // a check that hangs must not hold up the next one
+    checking = checking.then(() => (photos.indexOf(photo) === -1 ? null : Promise.race([checker.assess(photo.blob), giveUp()]))).then((res) => {
       if (!res || res.ok !== false || !Object.prototype.hasOwnProperty.call(PHOTO_ISSUES, res.issue)) return;
       photo.issue = res.issue;
       if (photos.indexOf(photo) !== -1) renderPhotoNotes();        // it may have been removed in the meantime
@@ -1146,6 +1151,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       area.value = text;
       document.body.append(area);
       area.select();
+      area.setSelectionRange(0, text.length);       // iOS Safari does not always select a read-only field
       const ok = document.execCommand('copy');
       area.remove();
       if (active && active.focus) active.focus();
@@ -1186,22 +1192,26 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   const recLine = (rec) => pickLine({ profile: rec.profile, wine: rec.wine, vintage: rec.vintage, price: menuPrice(rec), why: rec.reason });
   const withDish = (dish, line) => (dish ? 'With ' + oneLine(dish) + ': ' : '') + line;
 
+  // The one call to the share sheet, used on the public website only. It must run inside a click handler with nothing
+  // awaited first. Returns false when the data cannot be shared; `otherwise` runs if the sheet refuses it later.
+  function openShareSheet(data, otherwise) {
+    try {
+      if (typeof navigator.canShare === 'function' && !navigator.canShare(data)) return false;
+      navigator.share(data).then(() => {}, (err) => {
+        // AbortError: the viewer closed the sheet. InvalidStateError: a sheet is already open. Neither is a fault.
+        if (!err || (err.name !== 'AbortError' && err.name !== 'InvalidStateError')) otherwise();
+      });
+      return true;
+    } catch (err) { return false; }
+  }
+
   // Opens the phone's share sheet on the public website. The frame inside Claude refuses it, so there (and in any
   // browser without it) the same text is copied instead. Runs inside the click handler, as both need a tap.
   function shareText(text, copiedMessage) {
     const full = STANDALONE ? text + '\nFound with Corkboard: ' + SITE_URL : text;
     const copy = () => copyText(full, copiedMessage, "Couldn't share or copy here.");
     const data = { text: full };
-    try {
-      if (STANDALONE && typeof navigator.share === 'function'
-        && (typeof navigator.canShare !== 'function' || navigator.canShare(data))) {
-        navigator.share(data).then(() => {}, (err) => {
-          // AbortError: the viewer closed the sheet. InvalidStateError: a sheet is already open. Neither is a fault.
-          if (!err || (err.name !== 'AbortError' && err.name !== 'InvalidStateError')) copy();
-        });
-        return;
-      }
-    } catch (err) { /* fall through to copying */ }
+    if (STANDALONE && typeof navigator.share === 'function' && openShareSheet(data, copy)) return;
     copy();
   }
 
@@ -1250,6 +1260,31 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     const kept = writeStore('localStorage', PICKS_KEY, JSON.stringify(picks));   // when this fails the in-memory copy still backs the UI
     syncPicksCount();
     return kept;
+  }
+
+  /* ------------------------------------------------------------------ keeping picks safe (public website only) */
+
+  let askedToKeep = false;
+  // Asks the browser not to clear this site's storage. Quiet: nothing is shown and a refusal changes nothing.
+  // Firefox is left out because it would show the viewer a permission prompt.
+  function askToKeep() {
+    if (!STANDALONE || askedToKeep || /Firefox\//.test(navigator.userAgent)) return;
+    askedToKeep = true;
+    try {
+      if (navigator.storage && typeof navigator.storage.persist === 'function') {
+        navigator.storage.persist().then(() => {}, () => {});
+      }
+    } catch (err) { /* not available here */ }
+  }
+
+  // iPhone or iPad Safari, not opened from the home screen: there Safari clears a site's storage after a week of
+  // use without a visit. iPadOS reports itself as a Mac, hence the touch check.
+  function safariMayClear() {
+    const ua = navigator.userAgent;
+    const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    if (!ios || !/Safari\//.test(ua) || /CriOS|FxiOS|EdgiOS|OPiOS|GSA\//.test(ua)) return false;
+    return navigator.standalone !== true
+      && !(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
   }
 
   function syncPicksCount() {
@@ -1301,7 +1336,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     });
     picks.unshift(pick);
     enriching.add(pick.id);
-    storePicks();
+    if (!storePicks()) toast('Remembered for now, but this browser could not store it for next time.');
+    askToKeep();
     syncSaveButtons();
 
     const finish = (info) => {
@@ -1376,6 +1412,12 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       ]));
     });
     if (STANDALONE) {
+      if (picks.length && safariMayClear()) {
+        box.append(el('p', { class: 'pick-meta keep-note' }, [
+          'Safari can delete saved picks if you do not visit Corkboard for a week. To keep them, back them up below, '
+          + 'or add Corkboard to your home screen and restore the backup there.'
+        ]));
+      }
       box.append(el('div', { class: 'result-actions backup-actions' }, [
         picks.length ? button('icon-btn', 'Save a backup', saveBackup) : null,
         button('icon-btn', 'Restore from a backup', () => backupInput().click())
@@ -1445,11 +1487,30 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
 
   /* ------------------------------------------------------------------ backup of saved picks (public website only) */
 
+  const BACKUP_NAME = 'corkboard-picks.json';
+
   function saveBackup() {
     try {
       const data = { app: 'corkboard', kind: 'picks', version: 1, savedAt: new Date().toISOString(), picks: picks };
-      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-      const link = el('a', { href: url, download: 'corkboard-picks.json', hidden: true }, []);
+      const json = JSON.stringify(data, null, 2);
+      // Opened from an iPhone or iPad home screen, a download link is unreliable: hand the file to the share sheet.
+      if (navigator.standalone === true && shareBackup(json)) return;
+      downloadBackup(json);
+    } catch (err) { toast("Couldn't save a backup in this browser."); }
+  }
+
+  function shareBackup(json) {
+    try {
+      if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
+      const data = { files: [new File([json], BACKUP_NAME, { type: 'application/json' })] };
+      return openShareSheet(data, () => downloadBackup(json));
+    } catch (err) { return false; }     // no File constructor, say
+  }
+
+  function downloadBackup(json) {
+    try {
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const link = el('a', { href: url, download: BACKUP_NAME, hidden: true }, []);
       document.body.append(link);
       link.click();
       link.remove();
@@ -1507,6 +1568,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       added++;
     });
     const kept = added ? storePicks() : true;
+    if (added) askToKeep();
     if (added && ui.picksOpen) {
       refreshPicks();
       const again = dom.results.querySelector('.backup-actions button:last-child');
@@ -1628,6 +1690,14 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   // A read time in the future means the device clock moved: treat it like an expired one.
   const isFresh = (readAt) => readAt > 0 && readAt <= Date.now() + 60000 && Date.now() - readAt < LIST_TTL;
 
+  // What this tab was doing before it was closed or reloaded. Phones bring tabs back days later, and a list that old is
+  // not tonight's: start afresh then, with My picks left open if it was.
+  function lastSession() {
+    const data = JSON.parse(readStore('sessionStorage', SESSION_KEY) || 'null');
+    if (!data || !data.read || isFresh(Number(data.read.readAt))) return data;
+    return { v: data.v, picksOpen: data.picksOpen, verbosity: data.verbosity };
+  }
+
   // The saved list as a restore()-able snapshot, or null. Anything expired or unreadable is deleted on the way.
   function loadList() {
     const raw = readStore('localStorage', LIST_KEY);
@@ -1644,6 +1714,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
   // While a new list is being scanned the previous one stays put, and is replaced once the new one has been read.
   function storeList() {
     if (!read || read.status !== 'done' || !isFresh(read.readAt)) return;
+    if (read.readAt <= Number(readStore('localStorage', FORGOT_KEY))) return;      // forgotten, perhaps in another tab
     const saved = loadList();
     if (saved && Number(saved.read.readAt) > read.readAt) return;     // another tab has read a newer list
     try { writeStore('localStorage', LIST_KEY, JSON.stringify(snapshot())); } catch (err) { /* only this tab keeps it */ }
@@ -1693,6 +1764,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
 
   function forgetSavedList() {
     offeringList = false;
+    const data = loadList();
+    if (data) writeStore('localStorage', FORGOT_KEY, String(Number(data.read.readAt)));
     dropStore('localStorage', LIST_KEY);
     renderSavedList();
     toast('List forgotten.');
@@ -1827,7 +1900,7 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     let restored = false;
     try { restored = restore(hotData); } catch (err) { restored = false; }
     if (!restored) {
-      try { restore(JSON.parse(readStore('sessionStorage', SESSION_KEY) || 'null')); } catch (err) { /* start fresh */ }
+      try { restore(lastSession()); } catch (err) { /* start fresh */ }
     }
 
     offeringList = !!loadList() && !read;        // loadList also clears out an expired list

@@ -6,7 +6,8 @@ Photograph a restaurant wine list, say what you are eating, and get three picks:
 Adventurous Pick and a Best Value. Add up to three photos for long lists, set a budget, and save the
 picks you liked.
 
-It is a static site: plain HTML, CSS and JavaScript, with no server and no build step.
+It is a static site: plain HTML, CSS and JavaScript, with no build step. The optional free scanner is
+a separate small service.
 
 ## How the AI works here
 
@@ -14,24 +15,39 @@ There is no API key in this repository. A visitor can scan a list in three ways:
 
 1. **Free scans, nothing to set up.** The site calls a small scanner service run by the site owner
    (`https://corkboard-wine-k7x2.netlify.app/api/scan`, source in `scanner/`). It asks a low-cost Claude
-   Haiku model through Netlify AI Gateway, so that service holds no API key either. It only accepts
-   requests from this site, only runs Corkboard's own three prompts, and has daily caps per visitor
-   and for the whole site. The counts are read with strong consistency and written conditionally, so
-   quick repeat requests cannot slip past a cap, and a request is refused if the counter cannot be
-   reached. Each answer says how many free scans the visitor has left, which the page shows in its
-   footer. The owner pays for these scans from their Netlify credits.
+   Haiku model through Netlify AI Gateway, so that service holds no API key either. The owner pays for
+   these scans from their Netlify credits, so the service limits what can be spent (see below).
 2. **With their Claude account.** "Open in Claude" opens Corkboard as a page hosted by Claude; scans
    then run on the visitor's own Claude account.
 3. **With their own Anthropic API key**, entered on this site. The key is stored only in that
    visitor's browser (`localStorage`) and sent only to `https://api.anthropic.com`.
 
 The page's Content-Security-Policy allows requests to the scanner service and to Anthropic's API and
-nowhere else. Saved picks stay in the visitor's browser on their device, and so does the list that was last read
-(for six hours, so reopening the page does not cost another scan). Photos are never kept.
+nowhere else. Fonts come from this site, not from a font service.
 
-To switch the free scanner off, set `FREE_API` to `''` at the top of `js/byok.js`. To change its daily
-caps, set `READS_PER_VISITOR_PER_DAY`, `READS_PER_DAY`, `CALLS_PER_VISITOR_PER_DAY` or `CALLS_PER_DAY`
-as environment variables on the Netlify project and redeploy it.
+**What leaves the device.** To read a list and suggest wines: the photos, the dish, the preferences and
+budget chosen, and the local currency. When a pick is remembered: that wine's name, vintage and list
+price, to fetch its description. With free scans this goes to the scanner service, which passes it to
+Anthropic's Claude and stores none of it; with an own key it goes straight to Anthropic.
+
+**What stays on the device.** Saved picks, an own key, and the list that was last read with its dish and
+picks (for six hours, so reopening the page does not cost another scan). Photos are never kept.
+
+## What limits the cost of free scans
+
+- **Daily caps** for each visitor (6 scans, 40 requests) and for the whole site (40 scans, 200 requests).
+  One scan covers up to three photos read within ten minutes. A scan that brings no answer is given back.
+- **A monthly budget** in Netlify credits (250 by default). The most a request can cost is set aside before
+  Claude is called and replaced by the real cost afterwards, so spending on Claude cannot pass the budget.
+- The counts are read with strong consistency and written conditionally, so quick repeat requests cannot
+  slip past a limit, and a request is refused if the counter cannot be reached.
+- Requests must come from this site's address and open like one of Corkboard's three prompts. That keeps
+  casual use out, but both can be imitated outside a browser, so the limits above are the real protection.
+
+The limits are environment variables on the Netlify project: `READS_PER_VISITOR_PER_DAY`, `READS_PER_DAY`,
+`CALLS_PER_VISITOR_PER_DAY`, `CALLS_PER_DAY`, `CREDITS_PER_MONTH`, and `PERIOD_START_DAY` (the day of the
+month on which the Netlify billing period starts). Redeploy the project after changing one. To switch free
+scans off on the page, set `FREE_API` to `''` at the top of `js/byok.js`.
 
 ## Install on a phone
 
@@ -42,7 +58,8 @@ The website can be added to a phone's home screen and then opens like an app.
 
 Without a connection the app still opens and saved picks can be read; scanning needs the internet.
 On iPhone and iPad the installed app may keep its own storage, separate from Safari, so picks saved in
-the browser may not appear in it.
+the browser may not appear in it. Safari can also delete a website's saved data after a week without a
+visit, unless it is on the home screen. "Save a backup" and "Restore from a backup" on My picks cover both.
 
 ## Files
 
@@ -59,6 +76,7 @@ the browser may not appear in it.
 | `sw.js` | Service worker: network first, with a saved copy for slow or lost connections |
 | `manifest.webmanifest`, `icons/` | Name, colours and icons used when the site is installed |
 | `og.png` | The picture shown when the site's link is shared |
+| `fonts/` | Besley and Atkinson Hyperlegible Next, under the SIL Open Font License (licences included) |
 
 ## Run it locally
 
@@ -73,7 +91,7 @@ folder `/ (root)` -> Save. The site appears at `https://<your-username>.github.i
 
 ## What else it does
 
-- **Picks you can trust at a glance.** The Best Value never costs more than the Safe Bet.
+- **Sensible labels.** Whenever both prices can be read, the Best Value costs no more than the Safe Bet.
 - **Share** a pick or the whole set from the results or from My picks.
 - **Backup and restore** of saved picks as a file, from My picks.
 

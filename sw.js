@@ -1,18 +1,19 @@
 /* Corkboard service worker (standalone website only).
  * Network first, so the page and its scripts stay in step after a deploy. The cache is used when the
  * network fails or is slow. Only same-origin GET requests inside this folder are touched: the scanner,
- * Anthropic's API, fonts and every POST go to the network as if this file did not exist.
+ * Anthropic's API and every POST go to the network as if this file did not exist.
  */
 'use strict';
 
 var PREFIX = 'corkboard-';
-var CACHE = PREFIX + 'v1';
+var CACHE = PREFIX + 'v2';
 var TIMEOUT_MS = 3000;
 // Set when a page had to be opened from the cache. Its files then come from the cache at once, rather
 // than each waiting in turn, which also keeps the page and its scripts from the same saved copy.
 var fromCache = false;
 var SHELL = ['./', 'index.html', 'styles.css', 'js/byok.js', 'js/photo-check.js', 'js/ai.js', 'js/app.js', 'js/install.js'];
-var OPTIONAL = ['manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
+var OPTIONAL = ['fonts/fonts.css', 'fonts/besley-latin.woff2', 'fonts/atkinson-latin.woff2', 'fonts/atkinson-italic-latin.woff2',
+  'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', function (event) {
