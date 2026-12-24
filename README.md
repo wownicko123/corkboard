@@ -6,19 +6,26 @@ picks you liked.
 
 It is a static site: plain HTML, CSS and JavaScript, with no server and no build step.
 
-## How the AI works here (and what it costs the site owner: nothing)
+## How the AI works here
 
-There is no API key in this repository and no backend. A visitor can scan a list in two ways:
+There is no API key in this repository. A visitor can scan a list in three ways:
 
-1. **With their Claude account.** The "Open in Claude" button opens Corkboard as a page hosted by
-   Claude. The visitor signs in, allows it once, and scans run on their own Claude account.
-2. **With their own Anthropic API key**, entered on this site. The key is stored only in that
-   visitor's browser (`localStorage`) and is sent only to `https://api.anthropic.com`; the page's
-   Content-Security-Policy blocks requests to anywhere else. They can choose Claude Haiku 5.5
-   (faster, lower cost; the default) or Claude Sonnet 5.5. The model ids are at the top of `js/byok.js`.
+1. **Free scans, nothing to set up.** The site calls a small scanner service run by the site owner
+   (`https://corkboard-wine-k7x2.netlify.app/api/scan`, source in `scanner/`). It asks a low-cost Claude
+   Haiku model through Netlify AI Gateway, so that service holds no API key either. It only accepts
+   requests from this site, only runs Corkboard's own three prompts, and has daily caps per visitor
+   and for the whole site. The owner pays for these scans from their Netlify credits.
+2. **With their Claude account.** "Open in Claude" opens Corkboard as a page hosted by Claude; scans
+   then run on the visitor's own Claude account.
+3. **With their own Anthropic API key**, entered on this site. The key is stored only in that
+   visitor's browser (`localStorage`) and sent only to `https://api.anthropic.com`.
 
-Either way the scan is paid for by the visitor's own account. The site owner's accounts are never
-involved. Saved picks stay in the visitor's browser on their device, separately on each of the two.
+The page's Content-Security-Policy allows requests to the scanner service and to Anthropic's API and
+nowhere else. Saved picks stay in the visitor's browser on their device.
+
+To switch the free scanner off, set `FREE_API` to `''` at the top of `js/byok.js`. To change its daily
+caps, set `READS_PER_VISITOR_PER_DAY`, `READS_PER_DAY`, `CALLS_PER_VISITOR_PER_DAY` or `CALLS_PER_DAY`
+as environment variables on the Netlify project and redeploy it.
 
 ## Files
 
@@ -26,7 +33,8 @@ involved. Saved picks stay in the visitor's browser on their device, separately 
 |---|---|
 | `index.html` | The page shell |
 | `styles.css` | The design, light and dark themes |
-| `js/byok.js` | The own-key card and the calls to Anthropic's API |
+| `js/byok.js` | The free scanner, the own-key card and the calls to Anthropic's API |
+| `scanner/` | A copy of the scanner service's code (it is deployed on Netlify, not from this repo) |
 | `js/ai.js` | Prompts, photo preparation, reading and checking the answers |
 | `js/app.js` | The steps, results, saved picks and everything you tap |
 

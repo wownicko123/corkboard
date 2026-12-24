@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Corkboard wine pairing</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src https://api.anthropic.com; base-uri 'none'; form-action 'none'">
-<meta name="description" content="Photograph a restaurant wine list, say what you are eating, and get three wine picks. Scan with your Claude account, or with your own Anthropic API key.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src https://api.anthropic.com https://corkboard-wine-k7x2.netlify.app; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Photograph a restaurant wine list, say what you are eating, and get three wine picks. Free to try, with no account or key needed.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2315241E'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='%23C9A06C' stroke-width='3.5' stroke-dasharray='40 11' stroke-linecap='round' transform='rotate(-60 16 16)'/%3E%3C/svg%3E">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F3F5EF" media="(prefers-color-scheme: light)">
@@ -167,14 +167,18 @@
   </section>
 
   <footer class="site-foot">
+    <div class="key-status" id="freeStatus" hidden>
+      <span>Free scans run on a low-cost Claude model and are limited each day.</span>
+      <button type="button" class="link-btn" id="moreWays">Other ways to scan</button>
+    </div>
     <div class="key-status" id="keyStatus" hidden>
       <span id="keyStatusText"></span>
       <button type="button" class="link-btn" id="keyChange">Change key</button>
       <button type="button" class="link-btn" id="keyRemove">Remove key</button>
     </div>
     <details class="privacy" id="privacyNote">
-      <summary>How your photo and key are handled</summary>
-      <p>Your photos and dish go straight from your browser to Anthropic's API, using your own API key, to read the list and suggest wines. Corkboard has no server and keeps no copy. Your key and your saved picks are stored in this browser on this device only, and clearing browser data removes them.</p>
+      <summary>How your photo is handled</summary>
+      <p>Free scans send your photos and dish to Corkboard's small scanner service, which passes them to Anthropic's Claude to read the list and suggest wines. Corkboard does not store them. To limit misuse, the scanner counts requests per network address each day using a scrambled code, not the address itself. If you add your own API key, your photos go straight from your browser to Anthropic instead. Your key and saved picks are stored in this browser on this device only.</p>
     </details>
   </footer>
 </div>

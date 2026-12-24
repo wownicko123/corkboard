@@ -1,10 +1,11 @@
-/* Corkboard standalone: bring your own key.
+/* Corkboard standalone: how the plain website reaches Claude.
  *
  * Inside Claude the page asks Claude through the platform (window.claude) and this file does nothing.
- * On a plain website there is no server and no shared key. Instead a visitor may enter their OWN
- * Anthropic API key. It is stored only in this browser (localStorage) and sent only to
- * https://api.anthropic.com, which the page's Content-Security-Policy enforces. The site owner's
- * accounts are never involved.
+ * On the plain website there are two routes:
+ *   1. Corkboard's free scanner (FREE_API): a small capped service run by the site owner. No key here.
+ *   2. The visitor's OWN Anthropic API key, stored only in this browser (localStorage) and sent only to
+ *      https://api.anthropic.com.
+ * The page's Content-Security-Policy allows requests to those two hosts and nowhere else.
  *
  * This file provides the same small interface the AI layer (js/ai.js) expects from Claude:
  *   window.claude.use("sample") -> sample(input, opts), sample.json(input, opts), sample.limits()
@@ -18,6 +19,9 @@
   var KEY_NAME = 'corkboard_api_key';
   var MODEL_NAME = 'corkboard_model';
   var API_URL = 'https://api.anthropic.com/v1/messages';
+  // Corkboard's own free scanner (a small capped service; see the README). Set to '' to switch it off,
+  // which leaves "Open in Claude" and the visitor's own key as the ways to scan.
+  var FREE_API = 'https://corkboard-wine-k7x2.netlify.app/api/scan';
   var API_VERSION = '2023-06-01';
   var MAX_TOKENS = 4096;
   // Which Claude model answers. "fast" is the default; the visitor can switch in the key card.
@@ -139,9 +143,66 @@
     })();
   }
 
+  /* ------------------------------------------------------------------ the free scanner (no key) */
+  var OTHER_WAYS = ' To keep going now, open Corkboard in Claude or add your own API key under "Other ways to scan".';
+  function revealOtherWays() { var c = document.getElementById('keyCard'); if (c) c.hidden = false; }
+
+  function sampleHosted(input, opts) {
+    opts = opts || {};
+    return (async function () {
+      if (typeof input !== 'string') throw fail('invalid_request');
+      if (opts.signal && opts.signal.aborted) throw fail('cancelled');
+      var images = [];
+      var blobs = toList(opts.images);
+      for (var i = 0; i < blobs.length; i++) {
+        var type = /^image\/(jpeg|png|webp)$/.test(blobs[i].type) ? blobs[i].type : 'image/jpeg';
+        images.push({ media_type: type, data: await blobToBase64(blobs[i]) });
+      }
+      var response;
+      try {
+        response = await window.fetch(FREE_API, {
+          method: 'POST',
+          signal: opts.signal,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(images.length ? { prompt: input, images: images } : { prompt: input })
+        });
+      } catch (err) {
+        if ((err && err.name === 'AbortError') || (opts.signal && opts.signal.aborted)) throw fail('cancelled');
+        throw fail('upstream_error', 'Could not reach the free scanner. Check your connection and try again.', true);
+      }
+      var data = null;
+      try { data = await response.json(); } catch (err) { data = null; }
+      if (opts.signal && opts.signal.aborted) throw fail('cancelled');
+      if (!response.ok) {
+        var code = data && data.error;
+        if (response.status === 429 && code === 'daily_limit') {
+          revealOtherWays();
+          throw fail('rate_limited', (data.scope === 'site'
+            ? "Corkboard's free scans for today are all used up. They reset at midnight UTC."
+            : 'You have used your free scans for today. They reset at midnight UTC.') + OTHER_WAYS, false);
+        }
+        if (response.status === 429) throw fail('rate_limited', 'Too many requests in a short time. Wait a minute, then try again.', true);
+        if (response.status === 422) throw fail('refused');
+        if (response.status === 413 || code === 'bad_image') throw fail('image_rejected');
+        if (response.status >= 500) {
+          revealOtherWays();
+          throw fail('upstream_error', 'The free scanner is busy or switched off right now. Try again in a moment.' + OTHER_WAYS, true);
+        }
+        throw fail('upstream_error', 'The free scanner did not accept that request. Reload the page and try again.', false);
+      }
+      var text = data && typeof data.text === 'string' ? data.text : '';
+      if (!text.trim()) throw fail('empty_completion');
+      if (typeof opts.onText === 'function') {
+        try { opts.onText({ text: text, delta: text }); } catch (err) { /* a display error must not fail the call */ }
+      }
+      return { text: text, truncated: !!data.truncated, modelTierApplied: opts.modelTier || 'default' };
+    })();
+  }
+
   // The same tolerant reading the platform does: the whole reply, one code fence, or first bracket to last.
-  sample.json = function (input, opts) {
-    return sample(input, opts).then(function (result) {
+  function withJson(ask) {
+   ask.json = function (input, opts) {
+    return ask(input, opts).then(function (result) {
       var text = result.text;
       var tries = [text.trim()];
       var fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -156,17 +217,24 @@
       }
       throw fail('invalid_json', '', false, { text: text });
     });
-  };
-
-  sample.limits = function () {
+   };
+   ask.limits = function () {
     return Promise.resolve({
       maxPromptBytes: 262144,
-      images: { maxCount: 8, maxInputBytes: 5 * 1024 * 1024, mediaTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] }
+      images: { maxCount: 8, maxInputBytes: 5 * 1024 * 1024, mediaTypes: ['image/jpeg', 'image/png', 'image/webp'] }
     });
-  };
+   };
+   return ask;
+  }
+  withJson(sample);
+  withJson(sampleHosted);
 
+  // A saved key wins; otherwise the free scanner answers; with neither, the AI layer reports "unavailable".
   window.claude = {
-    use: function (name) { return Promise.resolve(name === 'sample' && getKey() ? sample : null); }
+    use: function (name) {
+      if (name !== 'sample') return Promise.resolve(null);
+      return Promise.resolve(getKey() ? sample : (FREE_API ? sampleHosted : null));
+    }
   };
 
   /* ------------------------------------------------------------------ the key card */
@@ -190,8 +258,10 @@
   function render() {
     var key = getKey();
     if (modelSelect) modelSelect.value = getModel();
-    card.hidden = !!key;
+    card.hidden = !!key || !!FREE_API;             // with the free scanner on, the other ways stay folded away
     if (status) status.hidden = !key;
+    var free = document.getElementById('freeStatus');
+    if (free) free.hidden = !!key || !FREE_API;
     if (key && statusText) {
       statusText.textContent = 'Scans use your Anthropic key ending ' + key.slice(-4) + ' with ' + MODELS[getModel()].label + '.';
     }
@@ -227,6 +297,14 @@
   }
   if (removeBtn) {
     removeBtn.addEventListener('click', function () { remove(KEY_NAME); window.location.reload(); });
+  }
+
+  var moreBtn = document.getElementById('moreWays');
+  if (moreBtn) {
+    moreBtn.addEventListener('click', function () {
+      card.hidden = false;
+      try { card.scrollIntoView({ block: 'start' }); } catch (err) { /* older browsers */ }
+    });
   }
 
   render();
