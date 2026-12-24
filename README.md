@@ -1,5 +1,7 @@
 # Corkboard
 
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/nickgardnei)
+
 Photograph a restaurant wine list, say what you are eating, and get three picks: a Safe Bet, an
 Adventurous Pick and a Best Value. Add up to three photos for long lists, set a budget, and save the
 picks you liked.
