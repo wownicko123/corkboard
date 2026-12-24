@@ -339,6 +339,18 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
     return name.length > 40 ? name.slice(0, 37) + '...' : name;
   };
 
+  // A picture from a canvas as a Blob, or null. Not canvas.toBlob: Chromium lets that wait for an idle moment, about a
+  // second each time, while this takes a few milliseconds.
+  function canvasBlob(canvas, type, quality) {
+    try {
+      const url = canvas.toDataURL(type, quality);
+      const bin = atob(url.slice(url.indexOf(',') + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bin.length ? new Blob([bytes], { type: url.slice(5, url.indexOf(';')) }) : null;
+    } catch (err) { return null; }
+  }
+
   // Small preview so three full-size camera photos do not sit decoded in memory. The original blob is what the AI gets.
   function makeThumb(img) {
     return new Promise((resolve) => {
@@ -350,9 +362,8 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
         canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
         canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
         canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob((blob) => {
-          try { resolve(blob ? URL.createObjectURL(blob) : ''); } catch (err) { resolve(''); }
-        }, 'image/jpeg', 0.8);
+        const blob = canvasBlob(canvas, 'image/jpeg', 0.8);
+        resolve(blob ? URL.createObjectURL(blob) : '');
       } catch (err) { resolve(''); }
     });
   }
@@ -663,15 +674,11 @@ const COFFEE_URL = "https://buymeacoffee.com/nickgardnei";
       const fail = () => { toast("Couldn't draw the sample list on this device."); resolve(); };
       try {
         const canvas = drawSampleList();
-        if (!canvas || !canvas.toBlob) { fail(); return; }
-        canvas.toBlob((blob) => {
-          if (!blob) { fail(); return; }
-          if (photos.length >= MAX_PHOTOS) { toast('Only ' + MAX_PHOTOS + ' photos fit. Remove one to add another.'); resolve(); return; }
-          let url = '';
-          try { url = URL.createObjectURL(blob); } catch (err) { fail(); return; }
-          photos.push({ id: ++photoSeq, blob: blob, url: url, sample: true });
-          resolve(true);
-        }, 'image/png');
+        const blob = canvas && canvasBlob(canvas, 'image/png');
+        if (!blob) { fail(); return; }
+        if (photos.length >= MAX_PHOTOS) { toast('Only ' + MAX_PHOTOS + ' photos fit. Remove one to add another.'); resolve(); return; }
+        photos.push({ id: ++photoSeq, blob: blob, url: URL.createObjectURL(blob), sample: true });
+        resolve(true);
       } catch (err) { fail(); }
     })).then((added) => {
       pendingAdds = Math.max(0, pendingAdds - 1);

@@ -668,18 +668,33 @@
     return { canvas: canvas, ctx: ctx };
   }
 
+  // canvas.toBlob waits for an idle moment in Chromium: about a second for every image, longer while the page
+  // animates, which added half a minute to one real photo. toDataURL encodes at once (about 10 ms for a band on a
+  // laptop), so it comes first and toBlob is only the way out when it gives nothing.
   function canvasToJpeg(canvas, quality) {
+    var q = quality || CONFIG.tile.jpegQuality;
     return new Promise(function (resolve, reject) {
-      var q = quality || CONFIG.tile.jpegQuality;
-      if (typeof canvas.toBlob === 'function') {
-        canvas.toBlob(function (blob) { blob ? resolve(blob) : reject(new Error('toBlob gave nothing')); }, 'image/jpeg', q);
-        return;
-      }
       try {
-        var bin = global.atob(canvas.toDataURL('image/jpeg', q).split(',')[1]), bytes = new Uint8Array(bin.length);
-        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        resolve(new Blob([bytes], { type: 'image/jpeg' }));
-      } catch (e) { reject(e); }
+        var url = canvas.toDataURL('image/jpeg', q);
+        if (url.indexOf('data:image/jpeg') === 0) {
+          var bin = global.atob(url.slice(url.indexOf(',') + 1)), bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          resolve(new Blob([bytes], { type: 'image/jpeg' }));
+          return;
+        }
+      } catch (e) { /* try the other way */ }
+      if (typeof canvas.toBlob !== 'function') { reject(new Error('no JPEG from this canvas')); return; }
+      canvas.toBlob(function (blob) { blob ? resolve(blob) : reject(new Error('toBlob gave nothing')); }, 'image/jpeg', q);
+    });
+  }
+
+  // Lets the page draw a frame and take a tap between two pieces of work. Not a timer: those slow down in a hidden tab.
+  function breathe() {
+    return new Promise(function (resolve) {
+      if (typeof global.MessageChannel !== 'function') { setTimeout(resolve, 0); return; }
+      var channel = new global.MessageChannel();
+      channel.port1.onmessage = function () { channel.port1.close(); resolve(); };
+      channel.port2.postMessage(0);
     });
   }
 
@@ -708,15 +723,17 @@
 
   // One band of the photo as a JPEG blob. With a budget, every try is encoded from the drawn pixels (never
   // from an earlier JPEG): quality steps down until the target is met, then size until the share is met.
-  async function renderBand(source, band, budget) {
+  // `last` remembers the quality the previous band of the photo needed, so the next one starts one step above it.
+  async function renderBand(source, band, budget, last) {
     var qualities = budget ? CONFIG.tile.budgetQualities : [CONFIG.tile.jpegQuality];
     var scales = budget ? CONFIG.tile.budgetScales : [1];
     for (var s = 0; s < scales.length; s++) {
       var canvas = drawBand(source, band, Math.max(1, Math.floor(band.w * scales[s])), Math.max(1, Math.floor(band.h * scales[s])));
       try {
         var blob = null;
-        for (var q = s ? qualities.length - 1 : 0; q < qualities.length; q++) {
+        for (var q = s ? qualities.length - 1 : Math.max(0, last.quality - 1); q < qualities.length; q++) {
           blob = await canvasToJpeg(canvas, qualities[q]);
+          last.quality = q;
           if (!budget || blob.size <= budget.target) return blob;
         }
         if (blob.size <= budget.max) return blob;
@@ -737,10 +754,11 @@
         throw makeError(/^image\/hei[cf]/i.test(photos[i].type) ? 'image_heic' : 'image_unreadable');
       }
       try {
-        var plan = planPhoto(decoded.width, decoded.height, maxImages), blobs = [];
+        var plan = planPhoto(decoded.width, decoded.height, maxImages), blobs = [], last = { quality: 0 };
         for (var b = 0; b < plan.bands.length; b++) {
           throwIfAborted(signal);
-          blobs.push(await renderBand(decoded.source, plan.bands[b], budget));
+          blobs.push(await renderBand(decoded.source, plan.bands[b], budget, last));
+          await breathe();
         }
         prepared.push({ width: decoded.width, height: decoded.height, bands: blobs });
       } catch (e) {
