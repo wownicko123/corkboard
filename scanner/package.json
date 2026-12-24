@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
-    "@netlify/blobs": "^8.1.0"
+    "@netlify/blobs": "^10.7.13"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"

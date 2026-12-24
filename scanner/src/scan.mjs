@@ -6,7 +6,8 @@
 //   - only the Corkboard site's origin may call it
 //   - only Corkboard's three prompts are accepted (recognised by their fixed opening and marker text)
 //   - the model, the output size and the image count are fixed here, not by the caller
-//   - daily caps per visitor and for the whole site (counters in Netlify Blobs, keyed by a hashed address)
+//   - daily caps per visitor and for the whole site (counters in Netlify Blobs, keyed by a hashed address,
+//     read with strong consistency and written conditionally so they cannot be outrun)
 import { createHash } from "node:crypto";
 import { getStore } from "@netlify/blobs";
 import Anthropic from "@anthropic-ai/sdk";
@@ -37,27 +38,30 @@ const MAX_IMAGE_CHARS = 2_400_000;      // base64 characters per image (about 1.
 const MAX_BODY_CHARS = 5_800_000;       // Netlify's own limit is 6 MB
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
-const memory = new Map();               // used only if Blobs cannot be reached
-// Counts one use against a cap. Also says how many uses remain afterwards, so no second read is needed.
-async function take(store, key, limit) {
-  try {
-    const used = Number((await store.get(key)) || 0);
-    if (used >= limit) return { ok: false, left: 0 };
-    await store.set(key, String(used + 1));
-    return { ok: true, left: Math.max(0, limit - used - 1) };
-  } catch {
-    const used = memory.get(key) || 0;
-    if (used >= limit) return { ok: false, left: 0 };
-    memory.set(key, used + 1);
-    return { ok: true, left: Math.max(0, limit - used - 1) };
-  }
-}
+// Usage counters live in Netlify Blobs: one small record per visitor per day and one for the whole site per day,
+// each { calls, reads }. An update reads the record with strong consistency and writes it back only if nobody
+// else changed it in between, so quick repeat requests cannot slip under a cap by reading a stale count.
+// If the store cannot be reached, or stays contended, the request is refused rather than run uncounted.
+const STORE_TRIES = 5;
+class StoreBusy extends Error {}
 
-// How many uses remain under a cap, without counting one.
-async function peek(store, key, limit) {
-  let used;
-  try { used = Number((await store.get(key)) || 0); } catch { used = memory.get(key) || 0; }
-  return Math.max(0, limit - used);
+// Adds one call (and one read, for a photo read) to a record unless that would pass a cap.
+// Resolves { ok, calls, reads }: what is left under this record's caps afterwards (or right now, when refused).
+async function spend(store, key, isRead, callCap, readCap) {
+  for (let attempt = 0; attempt < STORE_TRIES; attempt++) {
+    let current;
+    try { current = await store.getWithMetadata(key, { type: "json", consistency: "strong" }); } catch { throw new StoreBusy(); }
+    if (current && !current.etag) throw new StoreBusy();   // without a version tag the write could not be made safe
+    const used = { calls: Math.max(0, Number(current?.data?.calls) || 0), reads: Math.max(0, Number(current?.data?.reads) || 0) };
+    const leftNow = { calls: Math.max(0, callCap - used.calls), reads: Math.max(0, readCap - used.reads) };
+    if (leftNow.calls < 1 || (isRead && leftNow.reads < 1)) return { ok: false, ...leftNow };
+    const next = { calls: used.calls + 1, reads: used.reads + (isRead ? 1 : 0) };
+    let written;
+    try { written = await store.setJSON(key, next, current ? { onlyIfMatch: current.etag } : { onlyIfNew: true }); } catch { throw new StoreBusy(); }
+    if (written?.modified) return { ok: true, calls: Math.max(0, callCap - next.calls), reads: Math.max(0, readCap - next.reads) };
+    await new Promise((done) => setTimeout(done, 15 + Math.random() * 40 * (attempt + 1)));   // someone else wrote first: wait a moment, read again
+  }
+  throw new StoreBusy();
 }
 
 function corsHeaders(origin) {
@@ -110,33 +114,22 @@ export function createHandler(deps = {}) {
     const visitor = createHash("sha256").update(`${day}|${address}|corkboard`).digest("hex").slice(0, 24);
     const cap = limits();
     const store = openStore();
-    const keys = {
-      siteCalls: [`${day}/site/calls`, cap.callsPerDay],
-      visitorCalls: [`${day}/v/${visitor}/calls`, cap.callsPerVisitor],
-      visitorReads: [`${day}/v/${visitor}/reads`, cap.readsPerVisitor],
-      siteReads: [`${day}/site/reads`, cap.readsPerDay],
-    };
-    // What this visitor can still do today: the smaller of their own allowance and the site's.
-    // A read is also a call, so reads can never exceed calls. Counters already taken are not read again.
-    const remaining = async (known) => {
-      const [sc, vc, vr, sr] = await Promise.all(Object.entries(keys).map(([name, [key, limit]]) => known[name] ?? peek(store, key, limit)));
-      const calls = Math.min(sc, vc);
-      return { reads: Math.min(vr, sr, calls), calls };
-    };
-    const known = {};
-    const count = async (name) => {
-      const result = await take(store, ...keys[name]);
-      known[name] = result.left;
-      return result.ok;
-    };
-    const refuse = async (scope) => json({ error: "daily_limit", scope, left: await remaining(known) }, 429);
-    if (!(await count("siteCalls"))) return refuse("site");
-    if (!(await count("visitorCalls"))) return refuse("visitor");
-    if (task.images) {
-      if (!(await count("visitorReads"))) return refuse("visitor");
-      if (!(await count("siteReads"))) return refuse("site");
+    // The visitor's own allowance is counted first, so a visitor who is over their cap cannot use up the site's.
+    const isRead = task.images;
+    let mine, site;
+    try {
+      mine = await spend(store, `${day}/visitor/${visitor}`, isRead, cap.callsPerVisitor, cap.readsPerVisitor);
+      if (!mine.ok) return json({ error: "daily_limit", scope: "visitor", left: { reads: Math.min(mine.reads, mine.calls), calls: mine.calls } }, 429);
+      site = await spend(store, `${day}/site`, isRead, cap.callsPerDay, cap.readsPerDay);
+    } catch (e) {
+      if (e instanceof StoreBusy) return json({ error: "busy" }, 503);
+      throw e;
     }
-    const left = await remaining(known);
+    // What this visitor can still do today: the smaller of their own allowance and the site's.
+    // A read is also a call, so reads can never exceed calls.
+    const callsLeft = Math.min(mine.calls, site.calls);
+    const left = { reads: Math.min(mine.reads, site.reads, callsLeft), calls: callsLeft };
+    if (!site.ok) return json({ error: "daily_limit", scope: "site", left }, 429);
 
     const content = images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.media_type, data: image.data } }));
     content.push({ type: "text", text: prompt });
