@@ -436,10 +436,23 @@
   var RE_SAYS_NO_LIST_B = /\b(?:can['\u2019]?t|cannot|can not|don['\u2019]t|do not|couldn['\u2019]t|could not|unable to|not able to)\s+(?:see|find|read|make out|identify)\b[^.\n]{0,40}\b(?:wine list|wine menu|wines?|list|text)\b/i;
 
   // The extraction answer -> { wines (not yet de-duplicated), sawEnd, more, noList, saysNoList }.
+  // The model copies the price headings before the first wine. It tends to take the first, lower column for the glass
+  // whatever stands above it, so when the headings name a half bottle and no glass, its glass prices are the half bottle's.
+  var RE_HEADINGS = /^[ \t>*-]*COLUMNS?[ \t]*:[ \t]*(.*)$/im;
+  var RE_GLASS_SIZE = /glass|verre|\bglas\b|calice|bicchiere|copa|ta\u00e7a|\b(?:100|125|150|175|187|200|250)\s*ml\b|\b(?:10|12|12[.,]5|15|17[.,]5|18|20|25)\s*cl\b/i;
+  var RE_HALF_SIZE = /37[.,]?5\s*cl|375\s*ml|\bhal(?:f|ves|be)\b|demi|\u00bd|\b1\/2\b|\bmezza\b|\bmedia\b/i;
+  function halvesNotGlasses(rest) {
+    var line = RE_HEADINGS.exec(rest), headings = line ? line[1] : '';
+    return RE_HALF_SIZE.test(headings) && !RE_GLASS_SIZE.test(headings);
+  }
+
   function parseWineReply(text, currencyHint) {
-    var scan = scanObjects(text), wines = [];
+    var scan = scanObjects(text), wines = [], halves = halvesNotGlasses(scan.rest);
+    scan.rest = scan.rest.replace(RE_HEADINGS, '');
     for (var i = 0; i < scan.objects.length; i++) {
-      var w = toWine(scan.objects[i], currencyHint);
+      var o = scan.objects[i];
+      if (halves && o && o.g) { o = Object.assign({}, o, { h: o.h || o.g }); delete o.g; }
+      var w = toWine(o, currencyHint);
       if (w) wines.push(w);
     }
     var end = RE_END.exec(scan.rest);
@@ -1085,14 +1098,15 @@
       'List at most ' + cap + ' wines. If ' + (manyPhotos ? 'the photos show' : 'the photo shows') + ' more, do not simply stop at the first ' + cap + ': take an even spread from every section' + (manyPhotos ? ' and every photo' : '') + ', so that reds, whites and the rest are all represented, choosing the entries you can read best, and finish with [[END:MORE]].',
       '',
       'OUTPUT',
-      'One wine per line. Each line is one JSON object using the short keys above. Leave out any key that has no value (never write null, "?", "-" or "unknown"). No other text, no numbering, no blank lines, no code fences. These two lines show the format only; they are not on this list:',
+      'First one line that starts with COLUMNS: and copies the headings printed above the price columns, left to right, with | between them (for example COLUMNS: 125ml | 175ml | Bottle), or COLUMNS: none.',
+      'Then one wine per line. Each line is one JSON object using the short keys above. Leave out any key that has no value (never write null, "?", "-" or "unknown"). No other text, no numbering, no blank lines, no code fences. These two lines show the format only; they are not on this list:',
       '{"n":"' + EXAMPLE_NAMES[0] + '","v":"2019","r":"Douro","p":"' + money('44') + '","g":"' + money('11') + '","s":"Red"}',
       '{"n":"' + EXAMPLE_NAMES[1] + '","v":"NV","p":"' + money('65') + '","s":"Sparkling"}',
       'After the last wine write exactly one of these on a line of its own:',
       '[[END]]            every wine you could read is listed',
       '[[END:MORE]]       you stopped at the limit and the list goes on',
       '[[NO_WINE_LIST]]   none of the images shows a readable wine list (write only this line)',
-      'Start with the first wine line straight away.'
+      'Start with the COLUMNS line straight away.'
     ].join('\n');
   }
 
